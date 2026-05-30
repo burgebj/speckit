@@ -28,6 +28,7 @@ class CodexIntegration(SkillsIntegration):
     }
     context_file = "AGENTS.md"
     multi_install_safe = True
+    user_command_prefix = "$"
 
     def build_exec_args(
         self,

@@ -37,6 +37,7 @@ class KimiIntegration(SkillsIntegration):
     }
     context_file = "KIMI.md"
     multi_install_safe = True
+    user_command_prefix = "/skill:"
 
     @classmethod
     def options(cls) -> list[IntegrationOption]:

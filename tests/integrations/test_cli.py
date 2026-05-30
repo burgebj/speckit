@@ -929,6 +929,24 @@ class TestSharedInfraCommandRefs:
         assert "__SPECKIT_COMMAND_" not in content
         assert "/speckit-tasks" in content
 
+    def test_custom_prefix_in_page_templates(self, tmp_path):
+        """Codex-style skills get $speckit-<name> in page templates."""
+        from specify_cli import _install_shared_infra
+
+        project = tmp_path / "prefix-test"
+        project.mkdir()
+        (project / ".specify").mkdir()
+
+        _install_shared_infra(project, "sh", invoke_separator="-", command_prefix="$")
+
+        plan = project / ".specify" / "templates" / "plan-template.md"
+        assert plan.exists()
+        content = plan.read_text(encoding="utf-8")
+        assert "__SPECKIT_COMMAND_" not in content
+        assert "$speckit-plan" in content
+        assert "/speckit-plan" not in content
+        assert "/speckit.plan" not in content
+
     @pytest.mark.parametrize("script_type", ["sh", "ps"])
     def test_dot_separator_in_shared_scripts(self, tmp_path, script_type):
         """Markdown agents get /speckit.<name> in shared script hints."""
@@ -968,6 +986,31 @@ class TestSharedInfraCommandRefs:
         assert "/speckit.specify" not in content
         assert "/speckit.plan" not in content
         assert "/speckit.tasks" not in content
+
+    @pytest.mark.parametrize("script_type", ["sh", "ps"])
+    def test_custom_prefix_in_shared_scripts(self, tmp_path, script_type):
+        """Codex-style skills get $speckit-<name> in shared script hints."""
+        from specify_cli import _install_shared_infra
+
+        project = tmp_path / f"prefix-script-{script_type}"
+        project.mkdir()
+        (project / ".specify").mkdir()
+
+        _install_shared_infra(
+            project, script_type, invoke_separator="-", command_prefix="$"
+        )
+
+        content = self._combined_script_content(project, script_type)
+        assert "__SPECKIT_COMMAND_" not in content
+        assert "$speckit-specify" in content
+        assert "$speckit-plan" in content
+        assert "$speckit-tasks" in content
+        assert "/speckit-specify" not in content
+        assert "/speckit.plan" not in content
+        if script_type == "sh":
+            assert r"Run \$speckit-plan first" in content
+        else:
+            assert "Run `$speckit-plan first" in content
 
     def test_full_init_claude_resolves_page_templates(self, tmp_path):
         """Full CLI init with Claude (skills agent) produces hyphen refs in page templates."""
@@ -1063,6 +1106,39 @@ class TestSharedInfraCommandRefs:
         script_content = self._combined_script_content(project, "sh")
         assert "/speckit-specify" in script_content
         assert "/speckit.specify" not in script_content
+
+    def test_full_init_codex_resolves_page_templates(self, tmp_path):
+        """Full CLI init with Codex produces dollar refs in page templates."""
+        from typer.testing import CliRunner
+        from specify_cli import app
+
+        runner = CliRunner()
+        project = tmp_path / "init-codex"
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmp_path)
+            result = runner.invoke(app, [
+                "init", str(project),
+                "--integration", "codex",
+                "--script", "sh",
+                "--no-git",
+                "--ignore-agent-tools",
+            ], catch_exceptions=False)
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0, f"init failed: {result.output}"
+
+        plan = project / ".specify" / "templates" / "plan-template.md"
+        content = plan.read_text(encoding="utf-8")
+        assert "$speckit-plan" in content, "Codex should use $speckit-plan"
+        assert "/speckit-plan" not in content
+        assert "/speckit.plan" not in content
+        assert "__SPECKIT_COMMAND_" not in content
+
+        script_content = self._combined_script_content(project, "sh")
+        assert "$speckit-specify" in script_content
+        assert "/speckit-specify" not in script_content
 
 
 class TestIntegrationCatalogDiscoveryCLI:

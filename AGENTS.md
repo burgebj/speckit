@@ -130,6 +130,7 @@ class CodexIntegration(SkillsIntegration):
         "extension": "/SKILL.md",
     }
     context_file = "AGENTS.md"
+    user_command_prefix = "$"
 
     @classmethod
     def options(cls) -> list[IntegrationOption]:
@@ -223,6 +224,7 @@ The base classes handle most work automatically. Override only when the agent de
 | Override | When to use | Example |
 |---|---|---|
 | `command_filename(template_name)` | Custom file naming or extension | Copilot → `speckit.{name}.agent.md` |
+| `user_command_prefix` / `effective_user_command_prefix()` | User-facing command hints need a non-standard prefix | Codex → `$speckit-plan`, Kimi → `/skill:speckit-plan` |
 | `options()` | Integration-specific CLI flags via `--integration-options` | Codex → `--skills` flag, Copilot → `--skills` flag |
 | `setup()` | Custom install logic (companion files, settings merge) | Copilot → `.agent.md` + `.prompt.md` + `.vscode/settings.json` (default) or `speckit-<name>/SKILL.md` (skills mode) |
 | `teardown()` | Custom uninstall logic | Rarely needed; base handles manifest-tracked files |
@@ -357,6 +359,7 @@ via `--integration-options="--skills"`. When enabled:
 - No `.vscode/settings.json` merge
 - `post_process_skill_content()` injects a `mode: speckit.<stem>` frontmatter field
 - `build_command_invocation()` returns `/speckit-<stem>` instead of bare args
+- `build_user_command_invocation()` returns `/speckit-<stem>` for generated hints
 
 The two modes are mutually exclusive — a project uses one or the other:
 

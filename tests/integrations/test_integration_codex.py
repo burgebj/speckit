@@ -14,6 +14,39 @@ class TestCodexIntegration(SkillsIntegrationTests):
     CONTEXT_FILE = "AGENTS.md"
 
 
+class TestCodexDisplayInvocation:
+    """Codex uses dollar-prefixed skills in user-facing guidance."""
+
+    def test_codex_builds_dollar_prefixed_display_invocations(self):
+        i = get_integration("codex")
+
+        assert i.build_user_command_invocation("speckit.plan") == "$speckit-plan"
+        assert i.build_user_command_invocation("plan") == "$speckit-plan"
+        assert (
+            i.build_user_command_invocation("speckit.git.commit", "fix typo")
+            == "$speckit-git-commit fix typo"
+        )
+
+    def test_codex_generated_skills_use_dollar_command_refs(self, tmp_path):
+        i = get_integration("codex")
+        m = IntegrationManifest("codex", tmp_path)
+        i.setup(tmp_path, m, script_type="sh")
+
+        specify_skill = tmp_path / ".agents/skills/speckit-specify/SKILL.md"
+        tasks_skill = tmp_path / ".agents/skills/speckit-tasks/SKILL.md"
+
+        specify_content = specify_skill.read_text(encoding="utf-8")
+        tasks_content = tasks_skill.read_text(encoding="utf-8")
+        combined = "\n".join([specify_content, tasks_content])
+
+        assert "$speckit-plan" in specify_content
+        assert "$speckit-git-commit" in combined
+        assert "/speckit-plan" not in combined
+        assert "/speckit.plan" not in combined
+        assert "/speckit-git-commit" not in combined
+        assert "/speckit.git.commit" not in combined
+
+
 class TestCodexInitFlow:
     """--integration codex creates expected files."""
 
@@ -47,8 +80,8 @@ class TestCodexHookCommandNote:
         specify_skill = tmp_path / ".agents/skills/speckit-specify/SKILL.md"
         assert specify_skill.exists()
         content = specify_skill.read_text(encoding="utf-8")
-        assert "replace dots" in content, (
-            "speckit-specify should have dot-to-hyphen hook note"
+        assert "$speckit-git-commit" in content, (
+            "speckit-specify should have Codex hook command guidance"
         )
 
     def test_hook_note_not_in_skills_without_hooks(self):
@@ -57,7 +90,7 @@ class TestCodexHookCommandNote:
 
         content = "---\nname: test\ndescription: test\n---\n\nNo hooks here.\n"
         result = CodexIntegration._inject_hook_command_note(content)
-        assert "replace dots" not in result
+        assert "speckit-git-commit" not in result
 
     def test_hook_note_idempotent(self):
         """Injecting the note twice should not duplicate it."""
@@ -84,7 +117,7 @@ class TestCodexHookCommandNote:
             "  - For each executable hook, output the following based on its flag:\n"
         )
         result = CodexIntegration._inject_hook_command_note(content)
-        assert result.count("replace dots (`.`) with hyphens") == 2
+        assert result.count("$speckit-git-commit") == 2
 
     def test_hook_note_not_suppressed_by_unrelated_phrase(self):
         """Unrelated text should not trip the hook-note idempotence guard."""
@@ -97,7 +130,7 @@ class TestCodexHookCommandNote:
         )
         result = CodexIntegration._inject_hook_command_note(content)
         assert "This paragraph says replace dots in a different context." in result
-        assert result.count("replace dots (`.`) with hyphens") == 1
+        assert result.count("$speckit-git-commit") == 1
 
     def test_hook_note_preserves_indentation(self):
         """The injected note should match the indentation of the target line."""
@@ -109,7 +142,7 @@ class TestCodexHookCommandNote:
         )
         result = CodexIntegration._inject_hook_command_note(content)
         lines = result.splitlines()
-        note_line = [line for line in lines if "replace dots" in line][0]
+        note_line = [line for line in lines if "$speckit-git-commit" in line][0]
         assert note_line.startswith("   "), "Note should preserve indentation"
 
     def test_hook_note_when_instruction_is_final_line_without_newline(self):
@@ -130,7 +163,7 @@ class TestCodexHookCommandNote:
         result = CodexIntegration._inject_hook_command_note(content)
         lines = result.splitlines()
         note_line_idx = next(
-            i for i, line in enumerate(lines) if "replace dots" in line
+            i for i, line in enumerate(lines) if "$speckit-git-commit" in line
         )
         instruction_line_idx = next(
             i for i, line in enumerate(lines)

@@ -7,6 +7,7 @@ import typer
 
 from .._console import console
 from ..integration_runtime import (
+    command_prefix_for_integration as _command_prefix_for_integration,
     invoke_separator_for_integration as _invoke_separator_for_integration,
     with_integration_setting as _with_integration_setting,
 )
@@ -235,6 +236,9 @@ def integration_switch(
         invoke_separator=_invoke_separator_for_integration(
             target_integration, current, target, parsed_options
         ),
+        command_prefix=_command_prefix_for_integration(
+            target_integration, current, target, parsed_options
+        ),
         refresh_hint=(
             "To overwrite customizations, re-run with "
             "[cyan]specify integration switch ... --refresh-shared-infra[/cyan]."
@@ -421,6 +425,9 @@ def integration_upgrade(
         invoke_separator=_invoke_separator_for_integration(
             infra_integration, current, infra_key, infra_parsed
         ),
+        command_prefix=_command_prefix_for_integration(
+            infra_integration, current, infra_key, infra_parsed
+        ),
     )
     if os.name != "nt":
         from .. import ensure_executable_scripts
@@ -452,6 +459,9 @@ def integration_upgrade(
                     project_root,
                     selected_script,
                     invoke_separator=_invoke_separator_for_integration(
+                        integration, {"integration_settings": settings}, key, parsed_options
+                    ),
+                    command_prefix=_command_prefix_for_integration(
                         integration, {"integration_settings": settings}, key, parsed_options
                     ),
                     force=force,

@@ -27,24 +27,25 @@ You **MUST** consider the user input before proceeding (if not empty).
 - For each remaining hook, do **not** attempt to interpret or evaluate hook `condition` expressions:
   - If the hook has no `condition` field, or it is null/empty, treat the hook as executable
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
+- Set `{command_invocation}` to the user-facing invocation for the hook command; when the active command syntax requires it, replace dots (`.`) with hyphens (`-`). For example, `speckit.git.commit` becomes `__SPECKIT_COMMAND_GIT_COMMIT__`.
 - For each executable hook, output the following based on its `optional` flag:
   - **Optional hook** (`optional: true`):
     ```
     ## Extension Hooks
 
     **Optional Pre-Hook**: {extension}
-    Command: `/{command}`
+    Command: `{command_invocation}`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `/{command}`
+    To execute: `{command_invocation}`
     ```
   - **Mandatory hook** (`optional: false`):
     ```
     ## Extension Hooks
 
     **Automatic Pre-Hook**: {extension}
-    Executing: `/{command}`
+    Executing: `{command_invocation}`
     EXECUTE_COMMAND: {command}
 
     Wait for the result of the hook command before proceeding to the Outline.
@@ -242,13 +243,14 @@ Check if `.specify/extensions.yml` exists in the project root.
 - For each remaining hook, do **not** attempt to interpret or evaluate hook `condition` expressions:
   - If the hook has no `condition` field, or it is null/empty, treat the hook as executable
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
+- Set `{command_invocation}` to the user-facing invocation for the hook command; when the active command syntax requires it, replace dots (`.`) with hyphens (`-`). For example, `speckit.git.commit` becomes `__SPECKIT_COMMAND_GIT_COMMIT__`.
 - For each executable hook, output the following based on its `optional` flag:
   - **Mandatory hook** (`optional: false`) — **You MUST emit `EXECUTE_COMMAND:` for each mandatory hook**:
     ```
     ## Extension Hooks
 
     **Automatic Hook**: {extension}
-    Executing: `/{command}`
+    Executing: `{command_invocation}`
     EXECUTE_COMMAND: {command}
     ```
   - **Optional hook** (`optional: true`):
@@ -256,11 +258,11 @@ Check if `.specify/extensions.yml` exists in the project root.
     ## Extension Hooks
 
     **Optional Hook**: {extension}
-    Command: `/{command}`
+    Command: `{command_invocation}`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `/{command}`
+    To execute: `{command_invocation}`
     ```
 
 ## Completion Report

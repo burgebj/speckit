@@ -16,12 +16,12 @@ if TYPE_CHECKING:
 
 # Note injected into hook sections so agy maps dot-notation command
 # names (from extensions.yml) to the hyphenated skill names it uses.
-# Without this, agy emits ``/speckit.git.commit`` (which does not
-# resolve) instead of ``/speckit-git-commit``.
+# Without this, agy may emit ``/speckit.git.commit`` (which does not
+# resolve) instead of ``$speckit-git-commit``.
 _HOOK_COMMAND_NOTE = (
-    "- When constructing slash commands from hook command names, "
+    "- When constructing command invocations from hook command names, "
     "replace dots (`.`) with hyphens (`-`). "
-    "For example, `speckit.git.commit` → `/speckit-git-commit`.\n"
+    "For example, `speckit.git.commit` → `$speckit-git-commit`.\n"
 )
 
 
@@ -43,21 +43,36 @@ class AgyIntegration(SkillsIntegration):
         "extension": "/SKILL.md",
     }
     context_file = "AGENTS.md"
+    user_command_prefix = "$"
 
-    @staticmethod
-    def _inject_hook_command_note(content: str) -> str:
+    @classmethod
+    def _inject_hook_command_note(cls, content: str) -> str:
         """Insert a dot-to-hyphen note before each hook output instruction.
 
         Targets the line ``- For each executable hook, output the following``
         and inserts the note on the line before it, matching its indentation.
         Skips if the note is already present.
         """
-        if "replace dots" in content:
-            return content
+        note = cls._hook_command_note().rstrip("\n")
 
         def repl(m: re.Match[str]) -> str:
             indent = m.group(1)
             instruction = m.group(2)
+            previous_lines = content[:m.start()].splitlines()
+            previous_line = previous_lines[-1] if previous_lines else ""
+            if previous_line == indent + note or (
+                previous_line.startswith(indent)
+                and (
+                    "{command_invocation}" in previous_line
+                    or cls.format_user_command_invocation(
+                        "speckit.git.commit",
+                        prefix=cls.user_command_prefix,
+                        separator=cls.invoke_separator,
+                    )
+                    in previous_line
+                )
+            ):
+                return m.group(0)
             # ``eol`` is empty when the regex matched via ``$`` because the
             # instruction was the final line of a file with no trailing
             # newline. Default to ``\n`` so the note never collapses onto
@@ -65,7 +80,7 @@ class AgyIntegration(SkillsIntegration):
             eol = m.group(3) or "\n"
             return (
                 indent
-                + _HOOK_COMMAND_NOTE.rstrip("\n")
+                + note
                 + eol
                 + indent
                 + instruction
@@ -73,14 +88,14 @@ class AgyIntegration(SkillsIntegration):
             )
 
         return re.sub(
-            r"(?m)^(\s*)(- For each executable hook, output the following[^\r\n]*)(\r\n|\n|$)",
+            r"(?m)^([ \t]*)(- For each executable hook, output the following[^\r\n]*)(\r\n|\n|$)",
             repl,
             content,
         )
 
     def post_process_skill_content(self, content: str) -> str:
         """Inject the dot-to-hyphen hook command note."""
-        return self._inject_hook_command_note(content)
+        return type(self)._inject_hook_command_note(content)
 
     def build_exec_args(
         self,

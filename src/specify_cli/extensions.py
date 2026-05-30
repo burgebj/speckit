@@ -2548,6 +2548,26 @@ class HookExecutor:
         if not command_id:
             return ""
 
+        if command_id.startswith("speckit."):
+            try:
+                from .integration_runtime import user_command_invocation_for_integration
+                from .integration_state import default_integration_key, try_read_integration_json
+                from .integrations import get_integration
+
+                state, _ = try_read_integration_json(self.project_root)
+                if state:
+                    key = default_integration_key(state)
+                    integration = get_integration(key) if key else None
+                    if integration:
+                        return user_command_invocation_for_integration(
+                            integration,
+                            state,
+                            key,
+                            command_id,
+                        )
+            except Exception:
+                pass
+
         init_options = self._load_init_options()
         selected_ai = init_options.get("ai")
         ai_skills_enabled = is_ai_skills_enabled(init_options)

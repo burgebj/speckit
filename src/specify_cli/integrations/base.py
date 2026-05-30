@@ -21,7 +21,7 @@ import shutil
 from abc import ABC
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import yaml
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from .manifest import IntegrationManifest
 
 _HOOK_COMMAND_NOTE = (
-    "- When constructing slash commands from hook command names, "
+    "- When constructing command invocations from hook command names, "
     "replace dots (`.`) with hyphens (`-`). "
     "For example, `speckit.git.commit` → `/speckit-git-commit`.\n"
 )
@@ -113,6 +113,15 @@ class IntegrationBase(ABC):
     invoke_separator: str = "."
     """Separator used in slash-command invocations (``"."`` → ``/speckit.plan``)."""
 
+    user_command_prefix: str = "/"
+    """Prefix used in user-facing command hints (``"/"`` → ``/speckit.plan``).
+
+    This is intentionally separate from ``build_command_invocation()``, which
+    remains the native dispatch string passed to an agent CLI. Integrations
+    whose copy-pasteable command syntax differs from native dispatch should
+    override this attribute or ``effective_user_command_prefix()``.
+    """
+
     multi_install_safe: bool = False
     """Whether this integration is declared safe to install alongside others.
 
@@ -144,6 +153,60 @@ class IntegrationBase(ABC):
         the class-level ``invoke_separator``.
         """
         return self.invoke_separator
+
+    def effective_user_command_prefix(
+        self, parsed_options: dict[str, Any] | None = None
+    ) -> str:
+        """Return the user-facing command prefix for the given options.
+
+        Subclasses whose visible command prefix depends on runtime options
+        should override this method. The default implementation ignores
+        *parsed_options* and returns ``user_command_prefix``.
+        """
+        return self.user_command_prefix
+
+    @staticmethod
+    def _command_stem(command_name: str) -> str:
+        """Normalize a Spec Kit command name to the stem after ``speckit.``."""
+        stem = command_name
+        if stem.startswith("speckit."):
+            stem = stem[len("speckit."):]
+        return stem
+
+    @staticmethod
+    def format_user_command_invocation(
+        command_name: str,
+        args: str = "",
+        *,
+        prefix: str = "/",
+        separator: str = ".",
+    ) -> str:
+        """Format a copy-pasteable command hint for users.
+
+        ``command_name`` may be a full dotted name (``speckit.git.commit``)
+        or a bare stem (``git.commit``). ``prefix`` and ``separator`` are the
+        integration-owned visible syntax, e.g. ``("$", "-")`` for Codex
+        skills or ``("/", ".")`` for standard slash commands.
+        """
+        stem = IntegrationBase._command_stem(command_name)
+        invocation = f"{prefix}speckit{separator}{stem.replace('.', separator)}"
+        if args:
+            invocation = f"{invocation} {args}"
+        return invocation
+
+    def build_user_command_invocation(
+        self,
+        command_name: str,
+        args: str = "",
+        parsed_options: dict[str, Any] | None = None,
+    ) -> str:
+        """Build the copy-pasteable invocation shown in generated guidance."""
+        return self.format_user_command_invocation(
+            command_name,
+            args,
+            prefix=self.effective_user_command_prefix(parsed_options),
+            separator=self.effective_invoke_separator(parsed_options),
+        )
 
     def build_exec_args(
         self,
@@ -233,9 +296,7 @@ class IntegrationBase(ABC):
         ``"speckit.specify"``, an extension command like
         ``"speckit.git.commit"``, or a bare stem like ``"specify"``.
         """
-        stem = command_name
-        if stem.startswith("speckit."):
-            stem = stem[len("speckit."):]
+        stem = self._command_stem(command_name)
 
         invocation = f"/speckit.{stem}"
         if args:
@@ -838,20 +899,40 @@ class IntegrationBase(ABC):
         return True
 
     @staticmethod
-    def resolve_command_refs(content: str, separator: str = ".") -> str:
+    def resolve_command_refs(
+        content: str,
+        separator: str = ".",
+        *,
+        prefix: str = "/",
+        command_builder: Callable[[str], str] | None = None,
+    ) -> str:
         """Replace ``__SPECKIT_COMMAND_<NAME>__`` placeholders with invocations.
 
         Each placeholder encodes a command name in upper-case with
         underscores (e.g. ``__SPECKIT_COMMAND_PLAN__``,
-        ``__SPECKIT_COMMAND_GIT_COMMIT__``).  The replacement uses
-        *separator* to join the segments:
+        ``__SPECKIT_COMMAND_GIT_COMMIT__``). The replacement uses
+        *prefix* plus *separator* to render copy-pasteable user guidance:
 
         * ``separator="."`` → ``/speckit.plan``, ``/speckit.git.commit``
         * ``separator="-"`` → ``/speckit-plan``, ``/speckit-git-commit``
+
+        Callers that need option-sensitive formatting may pass
+        ``command_builder``; it receives the full dotted command name such as
+        ``"speckit.git.commit"``.
         """
+        def repl(m: re.Match[str]) -> str:
+            command_name = "speckit." + m.group(1).lower().replace("_", ".")
+            if command_builder:
+                return command_builder(command_name)
+            return IntegrationBase.format_user_command_invocation(
+                command_name,
+                prefix=prefix,
+                separator=separator,
+            )
+
         return re.sub(
             r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_]*)__",
-            lambda m: "/speckit" + separator + m.group(1).lower().replace("_", separator),
+            repl,
             content,
         )
 
@@ -863,6 +944,8 @@ class IntegrationBase(ABC):
         arg_placeholder: str = "$ARGUMENTS",
         context_file: str = "",
         invoke_separator: str = ".",
+        command_prefix: str = "/",
+        command_invocation_builder: Callable[[str], str] | None = None,
     ) -> str:
         """Process a raw command template into agent-ready content.
 
@@ -945,7 +1028,12 @@ class IntegrationBase(ABC):
         content = CommandRegistrar.rewrite_project_relative_paths(content)
 
         # 8. Replace __SPECKIT_COMMAND_<NAME>__ with invocation strings
-        content = IntegrationBase.resolve_command_refs(content, invoke_separator)
+        content = IntegrationBase.resolve_command_refs(
+            content,
+            invoke_separator,
+            prefix=command_prefix,
+            command_builder=command_invocation_builder,
+        )
 
         return content
 
@@ -1112,6 +1200,8 @@ class MarkdownIntegration(IntegrationBase):
             processed = self.process_template(
                 raw, self.key, script_type, arg_placeholder,
                 context_file=self.context_file or "",
+                invoke_separator=self.effective_invoke_separator(parsed_options),
+                command_prefix=self.effective_user_command_prefix(parsed_options),
             )
             dst_name = self.command_filename(src_file.stem)
             dst_file = self.write_file_and_record(
@@ -1318,6 +1408,8 @@ class TomlIntegration(IntegrationBase):
             processed = self.process_template(
                 raw, self.key, script_type, arg_placeholder,
                 context_file=self.context_file or "",
+                invoke_separator=self.effective_invoke_separator(parsed_options),
+                command_prefix=self.effective_user_command_prefix(parsed_options),
             )
             _, body = self._split_frontmatter(processed)
             toml_content = self._render_toml(description, body)
@@ -1522,6 +1614,8 @@ class YamlIntegration(IntegrationBase):
             processed = self.process_template(
                 raw, self.key, script_type, arg_placeholder,
                 context_file=self.context_file or "",
+                invoke_separator=self.effective_invoke_separator(parsed_options),
+                command_prefix=self.effective_user_command_prefix(parsed_options),
             )
             _, body = self._split_frontmatter(processed)
             yaml_content = self._render_yaml(
@@ -1598,17 +1692,29 @@ class SkillsIntegration(IntegrationBase):
 
     def build_command_invocation(self, command_name: str, args: str = "") -> str:
         """Skills use ``/speckit-<stem>`` (hyphenated directory name)."""
-        stem = command_name
-        if stem.startswith("speckit."):
-            stem = stem[len("speckit."):]
+        stem = self._command_stem(command_name)
 
         invocation = "/speckit-" + stem.replace(".", "-")
         if args:
             invocation = f"{invocation} {args}"
         return invocation
 
-    @staticmethod
-    def _inject_hook_command_note(content: str) -> str:
+    @classmethod
+    def _hook_command_note(cls) -> str:
+        """Return the integration-specific hook command example note."""
+        example = cls.format_user_command_invocation(
+            "speckit.git.commit",
+            prefix=cls.user_command_prefix,
+            separator=cls.invoke_separator,
+        )
+        return (
+            "- When constructing command invocations from hook command names, "
+            "replace dots (`.`) with hyphens (`-`). "
+            f"For example, `speckit.git.commit` → `{example}`.\n"
+        )
+
+    @classmethod
+    def _inject_hook_command_note(cls, content: str) -> str:
         """Insert a dot-to-hyphen note before each hook output instruction.
 
         Targets the line ``- For each executable hook, output the following``
@@ -1616,13 +1722,25 @@ class SkillsIntegration(IntegrationBase):
         Skips individual instructions that already have the note immediately
         above them.
         """
-        note = _HOOK_COMMAND_NOTE.rstrip("\n")
+        note = cls._hook_command_note().rstrip("\n")
 
         def repl(m: re.Match[str]) -> str:
             indent = m.group(1)
             instruction = m.group(2)
             previous_lines = content[:m.start()].splitlines()
-            if previous_lines and previous_lines[-1] == indent + note:
+            previous_line = previous_lines[-1] if previous_lines else ""
+            if previous_line == indent + note or (
+                previous_line.startswith(indent)
+                and (
+                    "{command_invocation}" in previous_line
+                    or cls.format_user_command_invocation(
+                        "speckit.git.commit",
+                        prefix=cls.user_command_prefix,
+                        separator=cls.invoke_separator,
+                    )
+                    in previous_line
+                )
+            ):
                 return m.group(0)
             # ``eol`` is empty when the regex matched via ``$`` because the
             # instruction was the final line of a file with no trailing
@@ -1653,7 +1771,7 @@ class SkillsIntegration(IntegrationBase):
         guidance for converting dotted hook command names to hyphenated
         slash commands.  Subclasses may override — see ``ClaudeIntegration``.
         """
-        return self._inject_hook_command_note(content)
+        return type(self)._inject_hook_command_note(content)
 
     def setup(
         self,
@@ -1720,7 +1838,8 @@ class SkillsIntegration(IntegrationBase):
             processed_body = self.process_template(
                 raw, self.key, script_type, arg_placeholder,
                 context_file=self.context_file or "",
-                invoke_separator=self.invoke_separator,
+                invoke_separator=self.effective_invoke_separator(parsed_options),
+                command_prefix=self.effective_user_command_prefix(parsed_options),
             )
             # Strip the processed frontmatter — we rebuild it for skills.
             # Preserve leading whitespace in the body to match release ZIP
