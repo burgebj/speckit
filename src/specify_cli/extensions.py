@@ -2566,6 +2566,9 @@ class HookExecutor:
                             command_id,
                         )
             except Exception:
+                # Hook rendering must keep working for projects with older or
+                # unreadable integration metadata; the init-options fallback
+                # below preserves the legacy behavior in that case.
                 pass
 
         init_options = self._load_init_options()

@@ -116,3 +116,28 @@ def test_user_command_invocation_for_integration_uses_stored_options():
         user_command_invocation_for_integration(copilot, state, "copilot", "speckit.plan")
         == "/speckit-plan"
     )
+
+
+def test_user_command_invocation_for_integration_uses_stored_prefix_and_separator():
+    from specify_cli.integrations import get_integration
+
+    copilot = get_integration("copilot")
+    state = {
+        "integration_settings": {
+            "copilot": {
+                "invoke_separator": "-",
+                "command_prefix": "$",
+            }
+        }
+    }
+
+    assert (
+        user_command_invocation_for_integration(
+            copilot,
+            state,
+            "copilot",
+            "speckit.git.commit",
+            "fix typo",
+        )
+        == "$speckit-git-commit fix typo"
+    )

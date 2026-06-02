@@ -14,16 +14,6 @@ from ..base import SkillsIntegration
 if TYPE_CHECKING:
     from ..manifest import IntegrationManifest
 
-# Note injected into hook sections so agy maps dot-notation command
-# names (from extensions.yml) to the hyphenated skill names it uses.
-# Without this, agy may emit ``/speckit.git.commit`` (which does not
-# resolve) instead of ``$speckit-git-commit``.
-_HOOK_COMMAND_NOTE = (
-    "- When constructing command invocations from hook command names, "
-    "replace dots (`.`) with hyphens (`-`). "
-    "For example, `speckit.git.commit` → `$speckit-git-commit`.\n"
-)
-
 
 class AgyIntegration(SkillsIntegration):
     """Integration for Antigravity IDE."""

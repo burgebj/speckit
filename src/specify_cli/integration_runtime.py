@@ -122,15 +122,9 @@ def user_command_invocation_for_integration(
     parsed_options: dict[str, Any] | None = None,
 ) -> str:
     """Build a copy-pasteable command invocation for integration guidance."""
-    options = parsed_options
-    if options is None:
-        setting = integration_setting(state, key)
-        stored_parsed = setting.get("parsed_options")
-        if isinstance(stored_parsed, dict):
-            options = stored_parsed
-
-    return integration.build_user_command_invocation(
+    return integration.format_user_command_invocation(
         command_name,
         args,
-        parsed_options=options,
+        prefix=command_prefix_for_integration(integration, state, key, parsed_options),
+        separator=invoke_separator_for_integration(integration, state, key, parsed_options),
     )
