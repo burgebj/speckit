@@ -5,7 +5,6 @@ Antigravity uses ``.agents/skills/speckit-<name>/SKILL.md`` layout (enforced sin
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,58 +33,6 @@ class AgyIntegration(SkillsIntegration):
     }
     context_file = "AGENTS.md"
     user_command_prefix = "$"
-
-    @classmethod
-    def _inject_hook_command_note(cls, content: str) -> str:
-        """Insert a dot-to-hyphen note before each hook output instruction.
-
-        Targets the line ``- For each executable hook, output the following``
-        and inserts the note on the line before it, matching its indentation.
-        Skips if the note is already present.
-        """
-        note = cls._hook_command_note().rstrip("\n")
-
-        def repl(m: re.Match[str]) -> str:
-            indent = m.group(1)
-            instruction = m.group(2)
-            previous_lines = content[:m.start()].splitlines()
-            previous_line = previous_lines[-1] if previous_lines else ""
-            if previous_line == indent + note or (
-                previous_line.startswith(indent)
-                and (
-                    "{command_invocation}" in previous_line
-                    or cls.format_user_command_invocation(
-                        "speckit.git.commit",
-                        prefix=cls.user_command_prefix,
-                        separator=cls.invoke_separator,
-                    )
-                    in previous_line
-                )
-            ):
-                return m.group(0)
-            # ``eol`` is empty when the regex matched via ``$`` because the
-            # instruction was the final line of a file with no trailing
-            # newline. Default to ``\n`` so the note never collapses onto
-            # the same line as the instruction.
-            eol = m.group(3) or "\n"
-            return (
-                indent
-                + note
-                + eol
-                + indent
-                + instruction
-                + eol
-            )
-
-        return re.sub(
-            r"(?m)^([ \t]*)(- For each executable hook, output the following[^\r\n]*)(\r\n|\n|$)",
-            repl,
-            content,
-        )
-
-    def post_process_skill_content(self, content: str) -> str:
-        """Inject the dot-to-hyphen hook command note."""
-        return type(self)._inject_hook_command_note(content)
 
     def build_exec_args(
         self,
