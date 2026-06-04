@@ -1010,7 +1010,8 @@ class TestSharedInfraCommandRefs:
         if script_type == "sh":
             assert r"Run \$speckit-plan first" in content
         else:
-            assert "Run `$speckit-plan first" in content
+            assert "$planCommand = '$speckit-plan'" in content
+            assert "Run $planCommand first" in content
 
     def test_full_init_claude_resolves_page_templates(self, tmp_path):
         """Full CLI init with Claude (skills agent) produces hyphen refs in page templates."""

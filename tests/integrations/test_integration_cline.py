@@ -70,6 +70,15 @@ class TestClineIntegration(MarkdownIntegrationTests):
         assert cline.invoke_separator == "-"
         assert cline.registrar_config["invoke_separator"] == "-"
 
+    def test_display_invocation_defaults_to_slash_dot(self):
+        """Override inherited test: Cline displays slash-hyphen command guidance."""
+        cline = get_integration("cline")
+        assert cline.build_user_command_invocation("speckit.plan") == "/speckit-plan"
+        assert (
+            cline.build_user_command_invocation("speckit.git.commit")
+            == "/speckit-git-commit"
+        )
+
     def test_cline_name_injection_and_formatting(self):
         """Verify Cline has inject_name and format_name configured."""
         cline = get_integration("cline")
