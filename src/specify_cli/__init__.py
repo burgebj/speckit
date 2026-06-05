@@ -2826,7 +2826,12 @@ def workflow_run(
         console.print(f"\n[bold cyan]Running workflow:[/bold cyan] {definition.name} ({definition.id})")
         console.print(f"[dim]Version: {definition.version}[/dim]\n")
 
-    if dry_run:
+    if dry_run and not json_output:
+        # When ``--json`` is set, the dry-run banner (and the per-step
+        # preview loop below) are suppressed entirely so stdout stays
+        # a single, well-formed JSON object.  Redirecting to stderr
+        # would also work but is noisier than a script-friendly
+        # ``--json`` consumer actually wants.
         console.print("[bold yellow]DRY RUN — no AI invocation will occur[/bold yellow]\n")
 
     try:
@@ -2861,7 +2866,11 @@ def workflow_run(
         for step_id, step_data in state.step_results.items():
             output = step_data.get("output", {})
             if output.get("dry_run"):
-                msg = output.get("message", "")
+                # Prefer the dedicated ``dry_run_message`` field (set
+                # by step implementations in dry-run mode) and fall
+                # back to ``message`` for compatibility with custom
+                # step types that have not adopted the new field.
+                msg = output.get("dry_run_message") or output.get("message", "")
                 if msg:
                     console.print(f"\n[bold cyan]Step:[/bold cyan] {step_id}")
                     # ``msg`` is plain text from the step implementation

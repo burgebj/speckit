@@ -943,8 +943,33 @@ class TestGateStep:
         # Dry-run output must be marked so the CLI prints it (mirrors
         # CommandStep's output['dry_run'] = True contract).
         assert result.output["dry_run"] is True
-        assert "DRY RUN" in result.output["message"]
+        # The original ``message`` is preserved so downstream
+        # ``{{ steps.<id>.output.message }}`` references still resolve
+        # to the gate prompt; the DRY RUN preview is published on
+        # ``dry_run_message`` for the CLI rendering loop.
+        assert result.output["message"] == "Review the spec."
+        assert "DRY RUN" in result.output["dry_run_message"]
         assert result.output["choice"] == "approve"
+
+    def test_dry_run_normalizes_non_list_options(self, tmp_path):
+        """A workflow that bypasses validation may set ``options`` to a
+        non-list (string, dict, scalar).  ``GateStep`` must coerce
+        gracefully instead of indexing into a string or raising."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        for bad_options in (None, "approve,reject", {"approve": True}, 42, ""):
+            config = {
+                "id": "review",
+                "message": "Review the spec.",
+                "options": bad_options,
+            }
+            result = step.execute(config, ctx)
+            assert result.status == StepStatus.COMPLETED
+            assert result.output["options"] == []
+            assert result.output["choice"] is None
 
 
 class TestIfThenStep:
