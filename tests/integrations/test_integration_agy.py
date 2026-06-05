@@ -100,6 +100,7 @@ class TestAgyHookCommandNote:
         assert "replace dots" in content, (
             "speckit-specify should have dot-to-hyphen hook note"
         )
+        assert "$speckit-git-commit" in content
 
     def test_hook_note_not_in_skills_without_hooks(self):
         """Skills without hook sections should not get the note."""
@@ -120,6 +121,7 @@ class TestAgyHookCommandNote:
         once = AgyIntegration._inject_hook_command_note(content)
         twice = AgyIntegration._inject_hook_command_note(once)
         assert once == twice, "Hook note injection should be idempotent"
+        assert "$speckit-git-commit" in once
 
     def test_hook_note_preserves_indentation(self):
         """The injected note must match the indentation of the target line."""
