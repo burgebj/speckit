@@ -34,6 +34,11 @@ class AgyIntegration(SkillsIntegration):
     context_file = "AGENTS.md"
     user_command_prefix = "$"
 
+    @classmethod
+    def _inject_hook_command_note(cls, content: str) -> str:
+        """Forward to the shared skills implementation for API compatibility."""
+        return super()._inject_hook_command_note(content)
+
     def build_exec_args(
         self,
         prompt: str,
