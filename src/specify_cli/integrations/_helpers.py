@@ -144,6 +144,42 @@ def _remove_integration_json(project_root: Path) -> None:
         path.unlink()
 
 
+def _ensure_agent_context_extension(project_root: Path) -> None:
+    """Install the bundled agent-context extension if its config will be used."""
+    from .. import (
+        _AGENT_CTX_EXT_CONFIG,
+        _load_agent_context_config,
+        _save_agent_context_config,
+    )
+    from .._assets import _locate_bundled_extension
+    from ..extensions import ExtensionManager
+
+    ext_mgr = ExtensionManager(project_root)
+    ext_dir = project_root / ".specify" / "extensions" / "agent-context"
+    if (
+        ext_mgr.registry.is_installed("agent-context") and
+        (ext_dir / "extension.yml").is_file()
+    ):
+        return
+
+    existing_cfg = None
+    if (project_root / _AGENT_CTX_EXT_CONFIG).exists():
+        existing_cfg = _load_agent_context_config(project_root)
+
+    bundled_ac = _locate_bundled_extension("agent-context")
+    if bundled_ac is None:
+        raise ValueError("bundled agent-context extension not found")
+
+    ext_mgr.install_from_directory(
+        bundled_ac,
+        _get_speckit_version(),
+        force=ext_mgr.registry.is_installed("agent-context"),
+    )
+
+    if existing_cfg is not None:
+        _save_agent_context_config(project_root, existing_cfg)
+
+
 # ---------------------------------------------------------------------------
 # Error sentinels
 # ---------------------------------------------------------------------------
@@ -308,19 +344,14 @@ def _update_init_options_for_integration(
     # Update the agent-context extension config BEFORE init-options.json
     # so a failure here doesn't leave init-options partially updated.
     ext_cfg_path = project_root / _AGENT_CTX_EXT_CONFIG
+    if integration.context_file:
+        _ensure_agent_context_extension(project_root)
+
     if ext_cfg_path.exists():
         _update_agent_context_config_file(
             project_root,
             integration.context_file,
             preserve_markers=True,
-        )
-    elif integration.context_file:
-        # Extension config doesn't exist yet (extension not installed).
-        # Write defaults so scripts have something to read.
-        _update_agent_context_config_file(
-            project_root,
-            integration.context_file,
-            preserve_markers=False,
         )
 
     save_init_options(project_root, opts)
