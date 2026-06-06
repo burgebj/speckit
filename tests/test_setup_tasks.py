@@ -4,11 +4,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
  
 import pytest
  
 from tests.conftest import requires_bash
+from tests._path_utils import assert_normalized_path_equal, path_from_bash_output
  
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
@@ -92,8 +94,51 @@ def _clean_env() -> dict[str, str]:
         if key.startswith("SPECIFY_"):
             env.pop(key)
     return env
- 
- 
+
+
+def _is_shell_absolute(path_value: str) -> bool:
+    return Path(path_value).is_absolute() or path_value.startswith("/")
+
+
+def _assert_tasks_template_matches(tasks_tmpl_raw: str, expected_path: Path) -> None:
+    assert _is_shell_absolute(tasks_tmpl_raw), "TASKS_TEMPLATE must be an absolute path"
+    expected = expected_path.resolve()
+    if os.name == "nt":
+        tasks_tmpl = path_from_bash_output(tasks_tmpl_raw)
+        assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
+        assert_normalized_path_equal(tasks_tmpl_raw, expected)
+        return
+    tasks_tmpl = Path(tasks_tmpl_raw)
+    assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
+    assert tasks_tmpl.resolve() == expected, f"Expected {expected} but got: {tasks_tmpl}"
+
+
+def _run_bash_resolve_template(repo: Path, path_override: str | None = None) -> subprocess.CompletedProcess:
+    script = repo / ".specify" / "scripts" / "bash" / "common.sh"
+    cmd = 'source "$1"; '
+    if path_override is not None:
+        cmd += 'export PATH="$2"; '
+    cmd += 'resolve_template tasks-template "$PWD"'
+    argv = ["bash", "-c", cmd, "bash", str(script)]
+    if path_override is not None:
+        argv.append(path_override)
+    return subprocess.run(
+        argv,
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_clean_env(),
+    )
+
+
+def _to_bash_path(path: Path) -> str:
+    value = str(path).replace("\\", "/")
+    if os.name == "nt" and len(value) >= 2 and value[1] == ":":
+        return f"/{value[0].lower()}{value[2:]}"
+    return value
+
+
 def _run_bash_format_command(repo: Path, command_name: str) -> subprocess.CompletedProcess:
     script = repo / ".specify" / "scripts" / "bash" / "common.sh"
     return subprocess.run(
@@ -193,10 +238,10 @@ def test_setup_tasks_bash_core_template_resolved(tasks_repo: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
  
     data = json.loads(result.stdout)
-    tasks_tmpl = Path(data["TASKS_TEMPLATE"])
-    assert tasks_tmpl.is_absolute(), "TASKS_TEMPLATE must be an absolute path"
-    assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
-    assert tasks_tmpl.name == "tasks-template.md"
+    _assert_tasks_template_matches(
+        data["TASKS_TEMPLATE"],
+        tasks_repo / ".specify" / "templates" / "tasks-template.md",
+    )
  
  
 @requires_bash
@@ -227,13 +272,7 @@ def test_setup_tasks_bash_override_wins(tasks_repo: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
  
     data = json.loads(result.stdout)
-    tasks_tmpl = Path(data["TASKS_TEMPLATE"])
-    assert tasks_tmpl.is_absolute(), "TASKS_TEMPLATE must be an absolute path"
-    assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
-    # The resolved path must be inside the overrides directory
-    assert "overrides" in tasks_tmpl.parts, (
-        f"Expected override path but got: {tasks_tmpl}"
-    )
+    _assert_tasks_template_matches(data["TASKS_TEMPLATE"], override_file)
  
  
 @requires_bash
@@ -266,12 +305,7 @@ def test_setup_tasks_bash_extension_wins_over_core(tasks_repo: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
  
     data = json.loads(result.stdout)
-    tasks_tmpl = Path(data["TASKS_TEMPLATE"])
-    assert tasks_tmpl.is_absolute(), "TASKS_TEMPLATE must be an absolute path"
-    assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
-    assert tasks_tmpl == extension_file.resolve(), (
-        f"Expected extension path but got: {tasks_tmpl}"
-    )
+    _assert_tasks_template_matches(data["TASKS_TEMPLATE"], extension_file)
  
  
 @requires_bash
@@ -310,12 +344,7 @@ def test_setup_tasks_bash_preset_wins_over_extension(tasks_repo: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
  
     data = json.loads(result.stdout)
-    tasks_tmpl = Path(data["TASKS_TEMPLATE"])
-    assert tasks_tmpl.is_absolute(), "TASKS_TEMPLATE must be an absolute path"
-    assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
-    assert tasks_tmpl == preset_file.resolve(), (
-        f"Expected preset path but got: {tasks_tmpl}"
-    )
+    _assert_tasks_template_matches(data["TASKS_TEMPLATE"], preset_file)
  
  
 @requires_bash
@@ -328,20 +357,22 @@ def test_setup_tasks_bash_preset_priority_order(tasks_repo: Path) -> None:
  
     # resolve_template reads .specify/presets/.registry as a JSON object with a
     # "presets" map where each entry has a numeric "priority" (lower = higher
-    # precedence). Create two presets; priority-1-preset wins over priority-2-preset.
+    # precedence). Use explicit registry priorities instead of inferring from
+    # preset IDs so the contract is unambiguous on all platforms.
+    low_priority_dir = (
+        tasks_repo / ".specify" / "presets" / "priority-2-preset" / "templates"
+    )
+
+    low_priority_dir.mkdir(parents=True, exist_ok=True)
+    low_priority_file = low_priority_dir / "tasks-template.md"
+    low_priority_file.write_text("# low priority preset tasks template\n", encoding="utf-8")
+
     high_priority_dir = (
         tasks_repo / ".specify" / "presets" / "priority-1-preset" / "templates"
     )
     high_priority_dir.mkdir(parents=True, exist_ok=True)
     high_priority_file = high_priority_dir / "tasks-template.md"
     high_priority_file.write_text("# high priority preset tasks template\n", encoding="utf-8")
-    low_priority_dir = (
-        tasks_repo / ".specify" / "presets" / "priority-2-preset" / "templates"
-    )
-    
-    low_priority_dir.mkdir(parents=True, exist_ok=True)
-    low_priority_file = low_priority_dir / "tasks-template.md"
-    low_priority_file.write_text("# low priority preset tasks template\n", encoding="utf-8")
 
     # Write .registry JSON using the correct schema: object with "presets" map,
     # each preset has a numeric "priority" (lower number = higher precedence).
@@ -370,12 +401,7 @@ def test_setup_tasks_bash_preset_priority_order(tasks_repo: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
  
     data = json.loads(result.stdout)
-    tasks_tmpl = Path(data["TASKS_TEMPLATE"])
-    assert tasks_tmpl.is_absolute(), "TASKS_TEMPLATE must be an absolute path"
-    assert tasks_tmpl.is_file(), "TASKS_TEMPLATE must point to an existing file"
-    assert tasks_tmpl == high_priority_file.resolve(), (
-        f"Expected high-priority preset path but got: {tasks_tmpl}"
-    )
+    _assert_tasks_template_matches(data["TASKS_TEMPLATE"], high_priority_file)
  
  
 @requires_bash
@@ -495,13 +521,31 @@ def test_setup_tasks_bash_uses_invoke_separator_in_plan_hint(tasks_repo: Path) -
 
     script = tasks_repo / ".specify" / "scripts" / "bash" / "setup-tasks.sh"
 
+    env = _clean_env()
+    if os.name == "nt":
+        shim_dir = tasks_repo / ".specify" / "shim-bin"
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        python3_shim = shim_dir / "python3"
+        python_exe = sys.executable.replace("\\", "/")
+        python3_shim.write_text(
+            f"#!/usr/bin/env bash\n\"{python_exe}\" \"$@\"\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        python3_shim.chmod(0o755)
+        shim_dir_posix = str(shim_dir).replace("\\", "/")
+        # Keep inherited PATH bytes unchanged; rewriting Windows PATH delimiters
+        # can corrupt drive-letter entries under Git Bash.
+        inherited_path = env.get("PATH", "")
+        env["PATH"] = f"{shim_dir_posix}:{inherited_path}" if inherited_path else shim_dir_posix
+
     result = subprocess.run(
         ["bash", str(script), "--json"],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
         check=False,
-        env=_clean_env(),
+        env=env,
     )
 
     assert result.returncode != 0
@@ -530,6 +574,72 @@ def test_check_prerequisites_bash_uses_invoke_separator_in_tasks_hint(
     assert result.returncode != 0
     assert "Run /speckit-tasks first" in result.stderr
     assert "/speckit.tasks" not in result.stderr
+
+
+@requires_bash
+def test_resolve_template_uses_python_when_python3_missing(tasks_repo: Path) -> None:
+    presets_root = tasks_repo / ".specify" / "presets"
+    preset_dir = presets_root / "py-fallback" / "templates"
+    preset_dir.mkdir(parents=True, exist_ok=True)
+    (preset_dir / "tasks-template.md").write_text("# py fallback\n", encoding="utf-8")
+    (presets_root / ".registry").write_text(json.dumps({"presets": {"py-fallback": {"priority": 1}}}), encoding="utf-8")
+
+    shim_dir = tasks_repo / ".specify" / "python-fallback-shim"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    python_shim = shim_dir / "python"
+    python_shim.write_text("#!/usr/bin/env bash\nprintf 'py-fallback\\n'\n", encoding="utf-8", newline="\n")
+    python_shim.chmod(0o755)
+
+    result = _run_bash_resolve_template(tasks_repo, f"{_to_bash_path(shim_dir)}:/usr/bin:/bin")
+
+    assert result.returncode == 0, result.stderr
+    _assert_tasks_template_matches(result.stdout.strip(), preset_dir / "tasks-template.md")
+
+
+@requires_bash
+def test_resolve_template_trims_crlf_preset_ids(tasks_repo: Path) -> None:
+    presets_root = tasks_repo / ".specify" / "presets"
+    preset_dir = presets_root / "crlf-preset" / "templates"
+    preset_dir.mkdir(parents=True, exist_ok=True)
+    (preset_dir / "tasks-template.md").write_text("# crlf\n", encoding="utf-8")
+    (presets_root / ".registry").write_text(json.dumps({"presets": {"crlf-preset": {"priority": 1}}}), encoding="utf-8")
+
+    shim_dir = tasks_repo / ".specify" / "python-crlf-shim"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    python3_shim = shim_dir / "python3"
+    python3_shim.write_text("#!/usr/bin/env bash\nprintf 'crlf-preset\\r\\n'\n", encoding="utf-8", newline="\n")
+    python3_shim.chmod(0o755)
+
+    result = _run_bash_resolve_template(tasks_repo, f"{_to_bash_path(shim_dir)}:/usr/bin:/bin")
+
+    assert result.returncode == 0, result.stderr
+    _assert_tasks_template_matches(result.stdout.strip(), preset_dir / "tasks-template.md")
+
+
+@requires_bash
+def test_resolve_template_fallback_scan_is_deterministic_when_python_fails(tasks_repo: Path) -> None:
+    presets_root = tasks_repo / ".specify" / "presets"
+    a_dir = presets_root / "a-preset" / "templates"
+    b_dir = presets_root / "b-preset" / "templates"
+    a_dir.mkdir(parents=True, exist_ok=True)
+    b_dir.mkdir(parents=True, exist_ok=True)
+    (a_dir / "tasks-template.md").write_text("# a\n", encoding="utf-8")
+    (b_dir / "tasks-template.md").write_text("# b\n", encoding="utf-8")
+    (presets_root / ".registry").write_text("{invalid json", encoding="utf-8")
+
+    shim_dir = tasks_repo / ".specify" / "python-fail-shim"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    fail_script = "#!/usr/bin/env bash\nexit 1\n"
+    (shim_dir / "python3").write_text(fail_script, encoding="utf-8", newline="\n")
+    (shim_dir / "python").write_text(fail_script, encoding="utf-8", newline="\n")
+    (shim_dir / "python3").chmod(0o755)
+    (shim_dir / "python").chmod(0o755)
+
+    path_override = f"{_to_bash_path(shim_dir)}:/usr/bin:/bin"
+    result = _run_bash_resolve_template(tasks_repo, path_override)
+
+    assert result.returncode == 0, result.stderr
+    _assert_tasks_template_matches(result.stdout.strip(), a_dir / "tasks-template.md")
 
 
 @requires_bash
