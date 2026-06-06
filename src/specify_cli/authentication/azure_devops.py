@@ -114,8 +114,14 @@ class AzureDevOpsAuth(AuthProvider):
         )
         try:
             from specify_cli._download_security import read_response_limited
+            from specify_cli.authentication.http import _StripAuthOnRedirect
 
-            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
+            # A 307/308 redirect preserves the POST body, which carries the
+            # client_secret. Reuse the package HTTPS-downgrade guard (empty host
+            # list ⇒ no auth header to strip, just the scheme check) so the
+            # secret can never be forwarded to a non-HTTPS, non-loopback host.
+            opener = urllib.request.build_opener(_StripAuthOnRedirect(()))
+            with opener.open(req, timeout=30) as resp:  # noqa: S310
                 payload = _json.loads(
                     read_response_limited(
                         resp,
