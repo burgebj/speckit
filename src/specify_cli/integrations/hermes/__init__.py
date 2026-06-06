@@ -141,7 +141,8 @@ class HermesIntegration(SkillsIntegration):
                 script_type,
                 arg_placeholder,
                 context_file=self.context_file or "",
-                invoke_separator=self.invoke_separator,
+                invoke_separator=self.effective_invoke_separator(parsed_options),
+                command_prefix=self.effective_user_command_prefix(parsed_options),
             )
             # Strip the processed frontmatter — we rebuild it for skills.
             if processed_body.startswith("---"):

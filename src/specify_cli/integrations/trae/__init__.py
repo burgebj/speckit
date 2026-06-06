@@ -28,6 +28,7 @@ class TraeIntegration(SkillsIntegration):
     }
     context_file = ".trae/rules/project_rules.md"
     multi_install_safe = True
+    user_command_prefix = "$"
 
     @classmethod
     def options(cls) -> list[IntegrationOption]:

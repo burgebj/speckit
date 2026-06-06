@@ -1145,16 +1145,20 @@ class PresetManager:
     ) -> str:
         """Render ``__SPECKIT_COMMAND_*__`` tokens in a skill body as invocations.
 
-        Looks up the agent's invoke separator and rewrites each
+        Looks up the agent's invoke separator and command prefix, then rewrites each
         ``__SPECKIT_COMMAND_<NAME>__`` placeholder into the matching
-        slash-command invocation — ``/speckit-<cmd>`` for a ``-`` separator,
-        ``/speckit.<cmd>`` for ``.`` — the same rendering the command layer
-        applies via ``CommandRegistrar.register_commands()``.
+        user-facing invocation — for example ``$speckit-<cmd>`` for Codex
+        or ``/speckit.<cmd>`` for standard markdown commands. This matches
+        the rendering the command layer applies via
+        ``CommandRegistrar.register_commands()``.
         """
         separator = registrar.AGENT_CONFIGS.get(selected_ai, {}).get(
             "invoke_separator", "."
         )
-        return IntegrationBase.resolve_command_refs(body, separator)
+        prefix = registrar.AGENT_CONFIGS.get(selected_ai, {}).get(
+            "command_prefix", "/"
+        )
+        return IntegrationBase.resolve_command_refs(body, separator, prefix=prefix)
 
     def _build_extension_skill_restore_index(self) -> Dict[str, Dict[str, Any]]:
         """Index extension-backed skill restore data by skill directory name."""

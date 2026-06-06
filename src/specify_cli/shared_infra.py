@@ -203,27 +203,57 @@ _POWERSHELL_FORMAT_COMMAND_RE = re.compile(
 )
 
 
-def _format_speckit_command(command_name: str, separator: str) -> str:
+def _format_speckit_command(
+    command_name: str,
+    separator: str,
+    prefix: str = "/",
+) -> str:
     name = command_name.strip().lstrip("/")
     if name.startswith("speckit."):
         name = name[len("speckit.") :]
     elif name.startswith("speckit-"):
         name = name[len("speckit-") :]
     name = name.replace(".", separator)
-    return f"/speckit{separator}{name}"
+    return f"{prefix}speckit{separator}{name}"
 
 
-def _resolve_dynamic_command_refs(content: str, separator: str) -> str:
+def _resolve_dynamic_command_refs(
+    content: str,
+    separator: str,
+    prefix: str = "/",
+) -> str:
     """Render script runtime command helpers for managed shared infra copies."""
 
     content = _BASH_FORMAT_COMMAND_RE.sub(
-        lambda match: _format_speckit_command(match.group(2), separator),
+        lambda match: _format_speckit_command(match.group(2), separator, prefix),
         content,
     )
     return _POWERSHELL_FORMAT_COMMAND_RE.sub(
-        lambda match: f"'{_format_speckit_command(match.group(2), separator)}'",
+        lambda match: f"'{_format_speckit_command(match.group(2), separator, prefix)}'",
         content,
     )
+
+
+def _escape_command_prefix_for_script(
+    content: str,
+    script_type: str,
+    command_prefix: str,
+) -> str:
+    """Escape dollar-prefixed command hints inside script output strings."""
+    if command_prefix != "$":
+        return content
+
+    escaped_lines: list[str] = []
+    for line in content.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if script_type == "sh" and stripped.startswith("echo "):
+            line = line.replace("$speckit", r"\$speckit")
+        elif script_type == "ps" and (
+            "Write-Output " in stripped or "WriteLine(" in stripped
+        ):
+            line = line.replace("$speckit", "`$speckit")
+        escaped_lines.append(line)
+    return "".join(escaped_lines)
 
 
 def refresh_shared_templates(
@@ -234,6 +264,7 @@ def refresh_shared_templates(
     repo_root: Path,
     console: Any,
     invoke_separator: str,
+    command_prefix: str = "/",
     force: bool = False,
 ) -> None:
     """Refresh default-sensitive shared templates without touching scripts."""
@@ -262,7 +293,11 @@ def refresh_shared_templates(
                 continue
 
         content = src.read_text(encoding="utf-8")
-        content = IntegrationBase.resolve_command_refs(content, invoke_separator)
+        content = IntegrationBase.resolve_command_refs(
+            content,
+            invoke_separator,
+            prefix=command_prefix,
+        )
         planned_updates.append((dst, rel, content))
 
     for dst, rel, content in planned_updates:
@@ -289,6 +324,7 @@ def install_shared_infra(
     console: Any,
     force: bool = False,
     invoke_separator: str = ".",
+    command_prefix: str = "/",
     refresh_managed: bool = False,
     refresh_hint: str | None = None,
 ) -> bool:
@@ -419,8 +455,21 @@ def install_shared_infra(
                         if not _ensure_or_bucket_dir(dst_path.parent):
                             continue
                         content = src_path.read_text(encoding="utf-8")
-                        content = IntegrationBase.resolve_command_refs(content, invoke_separator)
-                        content = _resolve_dynamic_command_refs(content, invoke_separator)
+                        content = IntegrationBase.resolve_command_refs(
+                            content,
+                            invoke_separator,
+                            prefix=command_prefix,
+                        )
+                        content = _resolve_dynamic_command_refs(
+                            content,
+                            invoke_separator,
+                            command_prefix,
+                        )
+                        content = _escape_command_prefix_for_script(
+                            content,
+                            script_type,
+                            command_prefix,
+                        )
                         planned_copies.append(
                             (
                                 dst_path,
@@ -468,7 +517,11 @@ def install_shared_infra(
                     continue
 
                 content = src.read_text(encoding="utf-8")
-                content = IntegrationBase.resolve_command_refs(content, invoke_separator)
+                content = IntegrationBase.resolve_command_refs(
+                    content,
+                    invoke_separator,
+                    prefix=command_prefix,
+                )
                 planned_templates.append((dst, rel, content))
 
     for dst_path, rel, content, mode in planned_copies:

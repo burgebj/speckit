@@ -216,6 +216,34 @@ class TestBuildCommandInvocation:
         assert i.build_command_invocation("speckit.git.commit", "fix typo") == "/speckit-git-commit fix typo"
 
 
+class TestBuildUserCommandInvocation:
+    """Tests for user-facing command hints across integration types."""
+
+    def test_base_defaults_to_slash_dot(self):
+        i = StubIntegration()
+        assert i.build_user_command_invocation("speckit.plan") == "/speckit.plan"
+        assert i.build_user_command_invocation("plan", "my feature") == "/speckit.plan my feature"
+
+    def test_base_extension_command(self):
+        i = StubIntegration()
+        assert i.build_user_command_invocation("speckit.git.commit") == "/speckit.git.commit"
+
+    def test_skills_default_to_slash_hyphen(self):
+        from specify_cli.integrations import get_integration
+        i = get_integration("claude")
+        assert i.build_user_command_invocation("speckit.plan") == "/speckit-plan"
+        assert i.build_user_command_invocation("speckit.git.commit") == "/speckit-git-commit"
+
+    def test_custom_prefix_and_separator(self):
+        class DollarSkills(SkillsIntegration):
+            key = "dollar"
+            user_command_prefix = "$"
+
+        i = DollarSkills()
+        assert i.build_user_command_invocation("speckit.plan") == "$speckit-plan"
+        assert i.build_user_command_invocation("git.commit", "now") == "$speckit-git-commit now"
+
+
 class TestResolveCommandRefs:
     """Tests for __SPECKIT_COMMAND_<NAME>__ placeholder resolution."""
 
@@ -243,6 +271,19 @@ class TestResolveCommandRefs:
         text = "Run __SPECKIT_COMMAND_GIT_COMMIT__ to commit."
         result = IntegrationBase.resolve_command_refs(text, "-")
         assert result == "Run /speckit-git-commit to commit."
+
+    def test_custom_prefix_hyphen(self):
+        text = "Run __SPECKIT_COMMAND_GIT_COMMIT__ to commit."
+        result = IntegrationBase.resolve_command_refs(text, "-", prefix="$")
+        assert result == "Run $speckit-git-commit to commit."
+
+    def test_custom_command_builder(self):
+        text = "Run __SPECKIT_COMMAND_PLAN__ then __SPECKIT_COMMAND_GIT_COMMIT__."
+        result = IntegrationBase.resolve_command_refs(
+            text,
+            command_builder=lambda command: f"custom:{command}",
+        )
+        assert result == "Run custom:speckit.plan then custom:speckit.git.commit."
 
     def test_no_placeholders_unchanged(self):
         text = "No placeholders here."
@@ -277,6 +318,15 @@ class TestResolveCommandRefs:
             content, "test-agent", "sh", invoke_separator="-"
         )
         assert "/speckit-plan" in result
+        assert "__SPECKIT_COMMAND_" not in result
+
+    def test_process_template_custom_prefix(self):
+        content = "---\ndescription: test\n---\nRun __SPECKIT_COMMAND_PLAN__ now."
+        result = IntegrationBase.process_template(
+            content, "test-agent", "sh", invoke_separator="-", command_prefix="$"
+        )
+        assert "$speckit-plan" in result
+        assert "/speckit-plan" not in result
         assert "__SPECKIT_COMMAND_" not in result
 
     def test_unclosed_placeholder_unchanged(self):

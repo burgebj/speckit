@@ -9,6 +9,10 @@ from specify_cli.integration_state import (
     normalize_integration_state,
     write_integration_json,
 )
+from specify_cli.integration_runtime import (
+    command_prefix_for_integration,
+    user_command_invocation_for_integration,
+)
 
 
 def test_normalize_integration_state_strips_default_key_without_duplicates():
@@ -63,6 +67,7 @@ def test_integration_settings_strip_invoke_separator():
             "integration_settings": {
                 "claude": {
                     "invoke_separator": " - ",
+                    "command_prefix": " $ ",
                 }
             }
         },
@@ -70,6 +75,7 @@ def test_integration_settings_strip_invoke_separator():
     )
 
     assert setting["invoke_separator"] == "-"
+    assert setting["command_prefix"] == "$"
 
 
 def test_write_integration_json_strips_integration_key(tmp_path):
@@ -84,3 +90,54 @@ def test_write_integration_json_strips_integration_key(tmp_path):
     assert state["integration"] == "claude"
     assert state["default_integration"] == "claude"
     assert state["installed_integrations"] == ["claude"]
+
+
+def test_command_prefix_for_integration_uses_integration_default():
+    from specify_cli.integrations import get_integration
+
+    codex = get_integration("codex")
+    assert command_prefix_for_integration(codex, {}, "codex") == "$"
+
+
+def test_user_command_invocation_for_integration_uses_stored_options():
+    from specify_cli.integrations import get_integration
+
+    copilot = get_integration("copilot")
+    state = {
+        "integration_settings": {
+            "copilot": {
+                "invoke_separator": "-",
+                "parsed_options": {"skills": True},
+            }
+        }
+    }
+
+    assert (
+        user_command_invocation_for_integration(copilot, state, "copilot", "speckit.plan")
+        == "/speckit-plan"
+    )
+
+
+def test_user_command_invocation_for_integration_uses_stored_prefix_and_separator():
+    from specify_cli.integrations import get_integration
+
+    copilot = get_integration("copilot")
+    state = {
+        "integration_settings": {
+            "copilot": {
+                "invoke_separator": "-",
+                "command_prefix": "$",
+            }
+        }
+    }
+
+    assert (
+        user_command_invocation_for_integration(
+            copilot,
+            state,
+            "copilot",
+            "speckit.git.commit",
+            "fix typo",
+        )
+        == "$speckit-git-commit fix typo"
+    )

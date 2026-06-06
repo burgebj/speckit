@@ -64,6 +64,7 @@ def with_integration_setting(
         current.pop("parsed_options", None)
 
     current["invoke_separator"] = integration.effective_invoke_separator(parsed_options)
+    current["command_prefix"] = integration.effective_user_command_prefix(parsed_options)
     settings[key] = current
     return settings
 
@@ -88,3 +89,42 @@ def invoke_separator_for_integration(
         return integration.effective_invoke_separator(stored_parsed)
 
     return integration.effective_invoke_separator(None)
+
+
+def command_prefix_for_integration(
+    integration: Any,
+    state: dict[str, Any],
+    key: str,
+    parsed_options: dict[str, Any] | None = None,
+) -> str:
+    """Resolve the user-facing command prefix for stored/default state."""
+    if parsed_options is not None:
+        return integration.effective_user_command_prefix(parsed_options)
+
+    setting = integration_setting(state, key)
+    stored_prefix = setting.get("command_prefix")
+    if isinstance(stored_prefix, str) and stored_prefix:
+        return stored_prefix
+
+    stored_parsed = setting.get("parsed_options")
+    if isinstance(stored_parsed, dict):
+        return integration.effective_user_command_prefix(stored_parsed)
+
+    return integration.effective_user_command_prefix(None)
+
+
+def user_command_invocation_for_integration(
+    integration: Any,
+    state: dict[str, Any],
+    key: str,
+    command_name: str,
+    args: str = "",
+    parsed_options: dict[str, Any] | None = None,
+) -> str:
+    """Build a copy-pasteable command invocation for integration guidance."""
+    return integration.format_user_command_invocation(
+        command_name,
+        args,
+        prefix=command_prefix_for_integration(integration, state, key, parsed_options),
+        separator=invoke_separator_for_integration(integration, state, key, parsed_options),
+    )

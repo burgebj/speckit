@@ -229,7 +229,9 @@ class TestIntegrationInstall:
         assert data["integration_state_schema"] == 1
         assert data["installed_integrations"] == ["claude", "codex"]
         assert data["integration_settings"]["claude"]["invoke_separator"] == "-"
+        assert data["integration_settings"]["claude"]["command_prefix"] == "/"
         assert data["integration_settings"]["codex"]["invoke_separator"] == "-"
+        assert data["integration_settings"]["codex"]["command_prefix"] == "$"
 
         assert (project / ".claude" / "skills" / "speckit-plan" / "SKILL.md").exists()
         assert (project / ".agents" / "skills" / "speckit-plan" / "SKILL.md").exists()
@@ -1183,7 +1185,9 @@ class TestIntegrationSwitch:
         assert opts["ai"] == "codex"
 
         template = project / ".specify" / "templates" / "plan-template.md"
-        assert "/speckit-plan" in template.read_text(encoding="utf-8")
+        content = template.read_text(encoding="utf-8")
+        assert "$speckit-plan" in content
+        assert "/speckit-plan" not in content
 
 
 class TestIntegrationUpgrade:

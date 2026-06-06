@@ -2548,24 +2548,58 @@ class HookExecutor:
         if not command_id:
             return ""
 
+        if command_id.startswith("speckit."):
+            try:
+                from .integration_runtime import user_command_invocation_for_integration
+                from .integration_state import default_integration_key, try_read_integration_json
+                from .integrations import get_integration
+
+                state, _ = try_read_integration_json(self.project_root)
+                if state:
+                    key = default_integration_key(state)
+                    integration = get_integration(key) if key else None
+                    if integration:
+                        return user_command_invocation_for_integration(
+                            integration,
+                            state,
+                            key,
+                            command_id,
+                        )
+            except Exception:
+                # Hook rendering must keep working for projects with older or
+                # unreadable integration metadata; the init-options fallback
+                # below preserves the legacy behavior in that case.
+                pass
+
         init_options = self._load_init_options()
+        skill_name = self._skill_name_from_command(command_id)
         selected_ai = init_options.get("ai")
         ai_skills_enabled = is_ai_skills_enabled(init_options)
-        codex_skill_mode = selected_ai == "codex" and ai_skills_enabled
-        claude_skill_mode = selected_ai == "claude" and ai_skills_enabled
-        kimi_skill_mode = selected_ai == "kimi"
-        cursor_skill_mode = selected_ai == "cursor-agent" and ai_skills_enabled
-        cline_mode = selected_ai == "cline"
+        if skill_name and isinstance(selected_ai, str):
+            try:
+                from .integrations import get_integration
+                from .integrations.base import SkillsIntegration
 
-        skill_name = self._skill_name_from_command(command_id)
-        if codex_skill_mode and skill_name:
-            return f"${skill_name}"
-        if claude_skill_mode and skill_name:
-            return f"/{skill_name}"
-        if kimi_skill_mode and skill_name:
-            return f"/skill:{skill_name}"
-        if cursor_skill_mode and skill_name:
-            return f"/{skill_name}"
+                integration = get_integration(selected_ai)
+            except Exception:
+                integration = None
+
+            if integration is not None:
+                parsed_options = {"skills": True} if ai_skills_enabled else None
+                if isinstance(integration, SkillsIntegration) and (
+                    ai_skills_enabled or selected_ai == "kimi"
+                ):
+                    return integration.build_user_command_invocation(
+                        command_id,
+                        parsed_options=parsed_options,
+                    )
+                if selected_ai == "copilot" and ai_skills_enabled:
+                    return integration.build_user_command_invocation(
+                        command_id,
+                        parsed_options=parsed_options,
+                    )
+
+        cline_mode = selected_ai == "cline"
         if cline_mode:
             from .integrations.cline import format_cline_command_name
 

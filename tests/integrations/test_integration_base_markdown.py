@@ -101,6 +101,12 @@ class MarkdownIntegrationTests:
             assert "__SPECKIT_COMMAND_" not in content, f"{f.name} has unprocessed __SPECKIT_COMMAND_*__"
             assert "\nscripts:\n" not in content, f"{f.name} has unstripped scripts: block"
 
+    def test_display_invocation_defaults_to_slash_dot(self):
+        """Markdown integrations keep slash-dot visible command guidance."""
+        i = get_integration(self.KEY)
+        assert i.build_user_command_invocation("speckit.plan") == "/speckit.plan"
+        assert i.build_user_command_invocation("speckit.git.commit") == "/speckit.git.commit"
+
     def test_plan_references_correct_context_file(self, tmp_path):
         """The generated plan command must reference this integration's context file."""
         i = get_integration(self.KEY)

@@ -36,6 +36,8 @@ def _build_agent_configs() -> dict[str, Any]:
             # when register_commands() resolves __SPECKIT_COMMAND_*__ tokens.
             if "invoke_separator" not in config:
                 config["invoke_separator"] = integration.invoke_separator
+            if "command_prefix" not in config:
+                config["command_prefix"] = integration.user_command_prefix
             configs[key] = config
     return configs
 
@@ -591,7 +593,8 @@ class CommandRegistrar:
             from specify_cli.integrations.base import IntegrationBase  # noqa: PLC0415
 
             _sep = agent_config.get("invoke_separator", ".")
-            body = IntegrationBase.resolve_command_refs(body, _sep)
+            _prefix = agent_config.get("command_prefix", "/")
+            body = IntegrationBase.resolve_command_refs(body, _sep, prefix=_prefix)
 
             output_name = self._compute_output_name(agent_name, cmd_name, agent_config)
 

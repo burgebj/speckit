@@ -4969,6 +4969,42 @@ class TestHookInvocationRendering:
         assert execution["command"] == "speckit.tasks"
         assert execution["invocation"] == "/speckit.tasks"
 
+    @pytest.mark.parametrize(
+        ("ai", "expected"),
+        [
+            ("agy", "$speckit-git-commit"),
+            ("trae", "$speckit-git-commit"),
+            ("devin", "/speckit-git-commit"),
+        ],
+    )
+    def test_skills_hooks_render_from_legacy_init_options(self, project_dir, ai, expected):
+        """Skills integrations should render native invocations without integration.json."""
+        init_options = project_dir / ".specify" / "init-options.json"
+        init_options.parent.mkdir(parents=True, exist_ok=True)
+        init_options.write_text(json.dumps({"ai": ai, "ai_skills": True}))
+
+        hook_executor = HookExecutor(project_dir)
+        execution = hook_executor.execute_hook(
+            {
+                "extension": "test-ext",
+                "command": "speckit.git.commit",
+                "optional": False,
+            }
+        )
+
+        assert execution["command"] == "speckit.git.commit"
+        assert execution["invocation"] == expected
+
+    def test_legacy_codex_without_skills_keeps_dotted_invocation(self, project_dir):
+        """Legacy Codex command-mode metadata should not be promoted during fallback."""
+        init_options = project_dir / ".specify" / "init-options.json"
+        init_options.parent.mkdir(parents=True, exist_ok=True)
+        init_options.write_text(json.dumps({"ai": "codex", "ai_skills": False}))
+
+        hook_executor = HookExecutor(project_dir)
+
+        assert hook_executor._render_hook_invocation("speckit.tasks") == "/speckit.tasks"
+
     def test_cline_hooks_render_hyphenated_invocation(self, project_dir):
         """Cline projects should render /speckit-* invocations."""
         init_options = project_dir / ".specify" / "init-options.json"

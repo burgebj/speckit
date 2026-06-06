@@ -122,6 +122,10 @@ def normalize_integration_settings(settings: Any) -> dict[str, dict[str, Any]]:
         if isinstance(invoke_separator, str) and invoke_separator.strip():
             clean["invoke_separator"] = invoke_separator.strip()
 
+        command_prefix = value.get("command_prefix")
+        if isinstance(command_prefix, str) and command_prefix.strip():
+            clean["command_prefix"] = command_prefix.strip()
+
         if clean:
             normalized[key.strip()] = clean
 
