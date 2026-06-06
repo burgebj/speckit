@@ -41,12 +41,18 @@ class GateStep(StepBase):
             message = evaluate_expression(message, context)
 
         # Normalize ``options`` defensively: workflows that bypass
-        # validation may set it to a non-list (string, dict, scalar).
+        # validation may set it to a non-sequence (string, dict, scalar).
         # Without this guard, ``options[0]`` in the dry-run branch
         # would index into a string (returning a single character) or
-        # raise on a dict.
+        # raise on a dict. Accept any ``Sequence`` (list, tuple, etc.)
+        # other than ``str`` (which is itself a Sequence of chars but
+        # never a meaningful list of gate options).
+        import collections.abc
+
         raw_options = config.get("options", ["approve", "reject"])
-        if isinstance(raw_options, list):
+        if isinstance(raw_options, collections.abc.Sequence) and not isinstance(
+            raw_options, (str, bytes)
+        ):
             options: list[str] = [str(o) for o in raw_options if o is not None]
         else:
             options = []
@@ -73,7 +79,19 @@ class GateStep(StepBase):
         # Dry-run: skip interactive gates
         if context.dry_run:
             output["dry_run"] = True
-            output["choice"] = options[0] if options else None
+            # Pick a choice that won't unintentionally steer downstream
+            # branching. If the first option is a reject/abort sentinel
+            # (i.e. an option that would fail the gate when chosen for
+            # real), skip it; otherwise the first option is safe enough
+            # to preview. If no safe option exists, leave ``choice`` as
+            # ``None`` so downstream ``{{ steps.<id>.output.choice }}``
+            # expressions see a neutral value.
+            reject_sentinels = {"reject", "abort"}
+            safe_choice = next(
+                (opt for opt in options if opt.lower() not in reject_sentinels),
+                None,
+            )
+            output["choice"] = safe_choice
             # Preserve the original ``message`` so downstream steps
             # that reference ``{{ steps.<id>.output.message }}`` still
             # see the prompt text.  The DRY RUN preview is published

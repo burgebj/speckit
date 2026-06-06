@@ -85,6 +85,13 @@ class CommandStep(StepBase):
                     )
             output["dispatched"] = False
             output["dry_run"] = True
+            # ``executed=False`` lets downstream branching/conditions
+            # distinguish a dry-run preview from a real successful run.
+            # ``exit_code`` is kept at 0 for backward compatibility
+            # (and because the step status is COMPLETED), but consumers
+            # that need to key on "did the integration actually run?"
+            # should check ``executed`` rather than ``exit_code``.
+            output["executed"] = False
             output["exit_code"] = 0
             output["stdout"] = ""
             output["stderr"] = ""

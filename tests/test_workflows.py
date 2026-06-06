@@ -712,6 +712,7 @@ class TestCommandStep:
         assert result.status == StepStatus.COMPLETED
         assert result.output["dry_run"] is True
         assert result.output["dispatched"] is False
+        assert result.output["executed"] is False
         assert result.output["command"] == "speckit.specify"
         assert result.output["input"]["args"] == "login"
         # No AI call was made (shutil.which would fail anyway, but dry_run short-circuits before that)
@@ -1185,6 +1186,48 @@ class TestGateStep:
         result = step.execute(config, ctx)  # non-interactive -> PAUSED
         assert result.status == StepStatus.PAUSED
         assert result.output["show_file"] == "123"
+
+    def test_dry_run_accepts_tuple_options(self, tmp_path):
+        """``options`` may be a tuple (Sequence but not list).  GateStep
+        should accept any non-str Sequence, not just list."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        config = {
+            "id": "review",
+            "message": "Review the spec.",
+            "options": ("approve", "reject"),
+        }
+        result = step.execute(config, ctx)
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["options"] == ["approve", "reject"]
+        assert result.output["choice"] == "approve"
+
+    def test_dry_run_skips_reject_sentinels_for_choice(self, tmp_path):
+        """In dry-run, ``choice`` should not be a reject/abort sentinel
+        that would unintentionally steer downstream branching."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        # First option is the reject sentinel — the dry-run must skip it
+        # and fall through to the first non-sentinel option.
+        config = {
+            "id": "review",
+            "message": "Review the spec.",
+            "options": ["reject", "approve", "skip"],
+        }
+        result = step.execute(config, ctx)
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["choice"] == "approve"
+
+        # All options are sentinels — leave choice as None (neutral).
+        config["options"] = ["reject", "abort"]
+        result = step.execute(config, ctx)
+        assert result.output["choice"] is None
 
 
 class TestIfThenStep:
