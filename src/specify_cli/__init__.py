@@ -40,6 +40,7 @@ import typer
 from rich.panel import Panel
 from rich.align import Align
 from rich.table import Table
+from ._download_security import read_response_limited, read_zip_member_limited
 from .shared_infra import (
     install_shared_infra as _install_shared_infra_impl,
     refresh_shared_templates as _refresh_shared_templates_impl,
@@ -715,9 +716,24 @@ def preset_add(
                         from_url = _resolved_from_url
                         _preset_extra_headers = {"Accept": "application/octet-stream"}
 
-                    with _open_url(from_url, timeout=60, extra_headers=_preset_extra_headers) as response:
-                        zip_path.write_bytes(response.read())
-                except urllib.error.URLError as e:
+                    with _open_url(
+                        from_url,
+                        timeout=60,
+                        extra_headers=_preset_extra_headers,
+                        strict_redirects=True,
+                    ) as response:
+                        zip_path.write_bytes(
+                            read_response_limited(
+                                response,
+                                error_type=PresetError,
+                                label=f"preset {from_url}",
+                            )
+                        )
+                # The URL scheme is validated above, so the only failures here
+                # are network errors and an oversized body (raised as PresetError
+                # via error_type). Catching those specifically lets unrelated
+                # ValueErrors surface instead of masquerading as download errors.
+                except (urllib.error.URLError, PresetError) as e:
                     console.print(f"[red]Error:[/red] Failed to download: {e}")
                     raise typer.Exit(1)
 
@@ -1657,13 +1673,25 @@ def extension_add(
                 try:
                     from specify_cli.authentication.http import open_url as _open_url
 
-                    with _open_url(from_url, timeout=60) as response:
-                        zip_data = response.read()
+                    with _open_url(
+                        from_url,
+                        timeout=60,
+                        strict_redirects=True,
+                    ) as response:
+                        zip_data = read_response_limited(
+                            response,
+                            error_type=ExtensionError,
+                            label=f"extension {from_url}",
+                        )
                     zip_path.write_bytes(zip_data)
 
                     # Install from downloaded ZIP
                     manifest = manager.install_from_zip(zip_path, speckit_version, priority=priority, force=force)
-                except urllib.error.URLError as e:
+                # ExtensionError covers an oversized body (via error_type) and the
+                # ValidationError/ExtensionError raised by install_from_zip; URL
+                # scheme is validated above. Catching these instead of a blanket
+                # ValueError lets unrelated ValueErrors surface as real errors.
+                except (urllib.error.URLError, ExtensionError) as e:
                     console.print(f"[red]Error:[/red] Failed to download from {safe_url}: {e}")
                     raise typer.Exit(1)
                 finally:
@@ -2322,17 +2350,24 @@ def extension_update(
                         manifest_data = None
                         namelist = zf.namelist()
 
-                        # First try root-level extension.yml
+                        # Read the manifest under a hard size cap: this happens
+                        # before install_from_zip()'s safe_extract_zip(), so a
+                        # raw zf.open().read() here would bypass that bound and
+                        # let a zip-bomb extension.yml exhaust memory.
+                        manifest_member = None
                         if "extension.yml" in namelist:
-                            with zf.open("extension.yml") as f:
-                                manifest_data = yaml.safe_load(f) or {}
+                            manifest_member = "extension.yml"
                         else:
                             # Look for extension.yml in a single top-level subdirectory
                             # (e.g., "repo-name-branch/extension.yml")
                             manifest_paths = [n for n in namelist if n.endswith("/extension.yml") and n.count("/") == 1]
                             if len(manifest_paths) == 1:
-                                with zf.open(manifest_paths[0]) as f:
-                                    manifest_data = yaml.safe_load(f) or {}
+                                manifest_member = manifest_paths[0]
+
+                        if manifest_member is not None:
+                            manifest_data = yaml.safe_load(
+                                read_zip_member_limited(zf, manifest_member)
+                            ) or {}
 
                         if manifest_data is None:
                             raise ValueError("Downloaded extension archive is missing 'extension.yml'")
@@ -3079,7 +3114,12 @@ def workflow_add(
 
         import tempfile
         try:
-            with _open_url(source, timeout=30, extra_headers=_wf_url_extra_headers) as resp:
+            with _open_url(
+                source,
+                timeout=30,
+                extra_headers=_wf_url_extra_headers,
+                strict_redirects=True,
+            ) as resp:
                 final_url = resp.geturl()
                 final_parsed = urlparse(final_url)
                 final_host = final_parsed.hostname or ""
@@ -3094,7 +3134,7 @@ def workflow_add(
                     console.print(f"[red]Error:[/red] URL redirected to non-HTTPS: {final_url}")
                     raise typer.Exit(1)
                 with tempfile.NamedTemporaryFile(suffix=".yml", delete=False) as tmp:
-                    tmp.write(resp.read())
+                    tmp.write(read_response_limited(resp, label=f"workflow {source}"))
                     tmp_path = Path(tmp.name)
         except typer.Exit:
             raise
@@ -3185,7 +3225,12 @@ def workflow_add(
             _wf_cat_extra_headers = {"Accept": "application/octet-stream"}
 
         workflow_dir.mkdir(parents=True, exist_ok=True)
-        with _open_url(workflow_url, timeout=30, extra_headers=_wf_cat_extra_headers) as response:
+        with _open_url(
+            workflow_url,
+            timeout=30,
+            extra_headers=_wf_cat_extra_headers,
+            strict_redirects=True,
+        ) as response:
             # Validate final URL after redirects
             final_url = response.geturl()
             final_parsed = urlparse(final_url)
@@ -3205,7 +3250,9 @@ def workflow_add(
                     f"[red]Error:[/red] Workflow '{source}' redirected to non-HTTPS URL: {final_url}"
                 )
                 raise typer.Exit(1)
-            workflow_file.write_bytes(response.read())
+            workflow_file.write_bytes(
+                read_response_limited(response, label=f"workflow {source}")
+            )
     except Exception as exc:
         if workflow_dir.exists():
             import shutil

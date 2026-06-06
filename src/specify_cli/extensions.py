@@ -10,11 +10,10 @@ import json
 import hashlib
 import os
 import tempfile
-import zipfile
 import shutil
 import copy
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional, Dict, List, Any, Callable, Set
 from datetime import datetime, timezone
 import re
@@ -25,6 +24,11 @@ import yaml
 from packaging import version as pkg_version
 from packaging.specifiers import SpecifierSet, InvalidSpecifier
 
+from ._download_security import (
+    read_response_limited,
+    safe_extract_zip,
+    verify_sha256,
+)
 from .catalogs import CatalogEntry as BaseCatalogEntry, CatalogStackBase
 from ._init_options import is_ai_skills_enabled
 
@@ -236,6 +240,24 @@ class ExtensionManifest:
                 )
             if "name" not in cmd or "file" not in cmd:
                 raise ValidationError("Command missing 'name' or 'file'")
+            if not isinstance(cmd["file"], str) or not cmd["file"].strip():
+                raise ValidationError(
+                    f"Command '{cmd['name']}' file must be a non-empty string"
+                )
+
+            normalized_file = cmd["file"].replace("\\", "/")
+            file_path = PurePosixPath(normalized_file)
+            has_windows_drive = re.match(r"^[A-Za-z]:", normalized_file) is not None
+            if (
+                file_path.is_absolute()
+                or has_windows_drive
+                or any(part == ".." for part in file_path.parts)
+            ):
+                raise ValidationError(
+                    f"Invalid command file path '{cmd['file']}': "
+                    "must be a relative path within the extension directory"
+                )
+            cmd["file"] = normalized_file
 
             # Validate command name format
             if not EXTENSION_COMMAND_NAME_PATTERN.match(cmd["name"]):
@@ -1368,21 +1390,7 @@ class ExtensionManager:
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_path = Path(tmpdir)
 
-            # Extract ZIP safely (prevent Zip Slip attack)
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                # Validate all paths first before extracting anything
-                temp_path_resolved = temp_path.resolve()
-                for member in zf.namelist():
-                    member_path = (temp_path / member).resolve()
-                    # Use is_relative_to for safe path containment check
-                    try:
-                        member_path.relative_to(temp_path_resolved)
-                    except ValueError:
-                        raise ValidationError(
-                            f"Unsafe path in ZIP archive: {member} (potential path traversal)"
-                        )
-                # Only extract after all paths are validated
-                zf.extractall(temp_path)
+            safe_extract_zip(zip_path, temp_path, error_type=ValidationError)
 
             # Find extension directory (may be nested)
             extension_dir = temp_path
@@ -1854,7 +1862,12 @@ class ExtensionCatalog(CatalogStackBase):
         Delegates to :func:`specify_cli.authentication.http.open_url`.
         """
         from specify_cli.authentication.http import open_url
-        return open_url(url, timeout, extra_headers=extra_headers)
+        return open_url(
+            url,
+            timeout,
+            extra_headers=extra_headers,
+            strict_redirects=True,
+        )
 
     def _resolve_github_release_asset_api_url(
         self,
@@ -2006,7 +2019,13 @@ class ExtensionCatalog(CatalogStackBase):
         # Fetch from network
         try:
             with self._open_url(entry.url, timeout=10) as response:
-                catalog_data = json.loads(response.read())
+                catalog_data = json.loads(
+                    read_response_limited(
+                        response,
+                        error_type=ExtensionError,
+                        label=f"extension catalog {entry.url}",
+                    )
+                )
 
             if "schema_version" not in catalog_data or "extensions" not in catalog_data:
                 raise ExtensionError(f"Invalid catalog format from {entry.url}")
@@ -2122,7 +2141,13 @@ class ExtensionCatalog(CatalogStackBase):
             import urllib.error
 
             with self._open_url(catalog_url, timeout=10) as response:
-                catalog_data = json.loads(response.read())
+                catalog_data = json.loads(
+                    read_response_limited(
+                        response,
+                        error_type=ExtensionError,
+                        label=f"extension catalog {catalog_url}",
+                    )
+                )
 
             # Validate catalog structure
             if "schema_version" not in catalog_data or "extensions" not in catalog_data:
@@ -2277,9 +2302,23 @@ class ExtensionCatalog(CatalogStackBase):
 
         # Download the ZIP file
         try:
-            with self._open_url(download_url, timeout=60, extra_headers=extra_headers) as response:
-                zip_data = response.read()
+            with self._open_url(
+                download_url,
+                timeout=60,
+                extra_headers=extra_headers,
+            ) as response:
+                zip_data = read_response_limited(
+                    response,
+                    error_type=ExtensionError,
+                    label=f"extension '{extension_id}' download",
+                )
 
+            verify_sha256(
+                zip_data,
+                ext_info.get("sha256"),
+                error_type=ExtensionError,
+                label=f"extension '{extension_id}' download",
+            )
             zip_path.write_bytes(zip_data)
             return zip_path
 

@@ -16,6 +16,7 @@ import urllib.request
 from fnmatch import fnmatch
 from urllib.parse import urlparse
 
+from .._download_security import is_https_or_localhost_http
 from . import get_provider
 from .config import AuthConfigEntry, _default_config_path, find_entries_for_url, load_auth_config
 
@@ -64,6 +65,11 @@ class _StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
         self._hosts = hosts
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_https_or_localhost_http(newurl):
+            raise urllib.error.URLError(
+                f"Refusing unsafe redirect to non-HTTPS URL: {newurl}"
+            )
+
         original_auth = (
             req.get_header("Authorization")
             or req.unredirected_hdrs.get("Authorization")
@@ -103,7 +109,13 @@ def build_request(url: str, extra_headers: dict[str, str] | None = None) -> urll
     return urllib.request.Request(url, headers=headers)
 
 
-def open_url(url: str, timeout: int = 10, extra_headers: dict[str, str] | None = None):
+def open_url(
+    url: str,
+    timeout: int = 10,
+    extra_headers: dict[str, str] | None = None,
+    *,
+    strict_redirects: bool = False,
+):
     """Open *url* with config-driven auth, redirect stripping, and fallthrough.
 
     1. Find ``auth.json`` entries whose hosts match the URL.
@@ -113,6 +125,8 @@ def open_url(url: str, timeout: int = 10, extra_headers: dict[str, str] | None =
     5. Non-auth errors (404, 500, network) raise immediately.
 
     *extra_headers* (e.g. ``Accept``) are merged into every attempt.
+    When *strict_redirects* is true, unauthenticated requests also reject
+    redirects to non-HTTPS URLs except localhost.
     """
     entries = find_entries_for_url(url, _load_config())
 
@@ -146,4 +160,10 @@ def open_url(url: str, timeout: int = 10, extra_headers: dict[str, str] | None =
 
     # No entry worked (or none matched) — unauthenticated fallback
     req = _make_req({})
+    if strict_redirects:
+        # No auth is attached on this path, so the handler's host list is empty:
+        # here it acts purely as the HTTPS-downgrade guard (its redirect_request
+        # rejects non-HTTPS, non-loopback targets), not as an auth-stripper.
+        opener = urllib.request.build_opener(_StripAuthOnRedirect(()))
+        return opener.open(req, timeout=timeout)
     return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310

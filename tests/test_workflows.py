@@ -12,6 +12,7 @@ Covers:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -3320,6 +3321,86 @@ class TestWorkflowCatalog:
         assert configs[0]["name"] == "default"
         assert isinstance(configs[0]["install_allowed"], bool)
 
+    def test_fetch_single_catalog_uses_bounded_read(self, project_dir, monkeypatch):
+        """Regression test for the read_response_limited hardening on
+        workflow catalog downloads. Mirrors TestBoundedRead for
+        _fetch_latest_release_tag and the equivalent test in
+        tests/integrations/test_integration_catalog.py for the
+        integration catalog. A future refactor that drops the bounded
+        read here would let a malicious server stream an unbounded
+        catalog into memory."""
+        from specify_cli.workflows.catalog import (
+            WorkflowCatalog,
+            WorkflowCatalogEntry,
+            WorkflowCatalogError,
+        )
+        from specify_cli import _download_security as _download_security_module
+        import specify_cli.authentication.http as _auth_http
+
+        entry = WorkflowCatalogEntry(
+            url="https://example.com/workflow-catalog.json",
+            name="test",
+            priority=0,
+            install_allowed=False,
+        )
+
+        recorded: dict[str, object] = {}
+        real_read = _download_security_module.read_response_limited
+
+        def _spy(response, **kwargs):
+            # Capture exactly the kwargs the caller chose to pass, so the
+            # assertion below can distinguish "explicit" from "default".
+            recorded["kwargs"] = dict(kwargs)
+            return real_read(response, **kwargs)
+
+        class _FakeResponse:
+            def __init__(self):
+                self._data = json.dumps({"workflows": []}).encode()
+                self._pos = 0
+
+            def read(self, size=-1):
+                # Advance a cursor and return b"" at EOF like a real stream, so
+                # read_response_limited's bounded loop terminates.
+                if size is None or size < 0:
+                    size = len(self._data) - self._pos
+                out = self._data[self._pos : self._pos + size]
+                self._pos += len(out)
+                return out
+
+            def geturl(self):
+                return entry.url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                pass
+
+        def _fake_urlopen(req, timeout=30):
+            return _FakeResponse()
+
+        monkeypatch.setattr(_auth_http.urllib.request, "urlopen", _fake_urlopen)
+        monkeypatch.setattr(
+            _auth_http.urllib.request.OpenerDirector,
+            "open",
+            lambda _self, req, data=None, timeout=30: _fake_urlopen(req, timeout),
+        )
+        monkeypatch.setattr(
+            "specify_cli.workflows.catalog.read_response_limited", _spy
+        )
+
+        cat = WorkflowCatalog(project_dir)
+        cat._fetch_single_catalog(entry, force_refresh=True)
+
+        # Bounded read was invoked (not raw resp.read()). error_type must
+        # be the WorkflowCatalogError so an oversized response surfaces
+        # as a workflow-catalog domain error, not a generic ValueError
+        # that callers might miss. The size cap itself relies on the
+        # module-level default in _download_security.MAX_DOWNLOAD_BYTES.
+        assert "kwargs" in recorded, "read_response_limited was not called"
+        assert recorded["kwargs"]["error_type"] is WorkflowCatalogError
+        assert recorded["kwargs"]["label"] == "workflow catalog"
+
 
 # ===== Integration Test =====
 
@@ -3712,8 +3793,12 @@ steps:
                 self._data = data
                 self._url = url or "https://api.github.com/repos/org/repo/releases/assets/42"
 
-            def read(self):
-                return self._data
+            def read(self, *args):
+                # BytesIO so read(size) terminates at EOF — downloads go through
+                # the bounded read_response_limited helper, which loops to b"".
+                if not hasattr(self, "_stream"):
+                    self._stream = io.BytesIO(self._data)
+                return self._stream.read(*args)
 
             def geturl(self):
                 return self._url
@@ -3724,7 +3809,7 @@ steps:
             def __exit__(self, *a):
                 return False
 
-        def fake_open_url(url, timeout=None, extra_headers=None):
+        def fake_open_url(url, timeout=None, extra_headers=None, **kwargs):
             captured_urls.append((url, extra_headers, timeout))
             if "releases/tags/" in url:
                 return FakeResponse(json.dumps({
@@ -3764,8 +3849,12 @@ steps:
                 self._data = data
                 self._url = url or "https://api.github.com/repos/org/repo/releases/assets/42"
 
-            def read(self):
-                return self._data
+            def read(self, *args):
+                # BytesIO so read(size) terminates at EOF — downloads go through
+                # the bounded read_response_limited helper, which loops to b"".
+                if not hasattr(self, "_stream"):
+                    self._stream = io.BytesIO(self._data)
+                return self._stream.read(*args)
 
             def geturl(self):
                 return self._url
@@ -3776,7 +3865,7 @@ steps:
             def __exit__(self, *a):
                 return False
 
-        def fake_open_url(url, timeout=None, extra_headers=None):
+        def fake_open_url(url, timeout=None, extra_headers=None, **kwargs):
             captured_urls.append((url, extra_headers))
             return FakeResponse(self.VALID_WORKFLOW_YAML.encode())
 
@@ -3807,8 +3896,12 @@ steps:
                 self._data = data
                 self._url = url or "https://api.github.com/repos/org/repo/releases/assets/55"
 
-            def read(self):
-                return self._data
+            def read(self, *args):
+                # BytesIO so read(size) terminates at EOF — downloads go through
+                # the bounded read_response_limited helper, which loops to b"".
+                if not hasattr(self, "_stream"):
+                    self._stream = io.BytesIO(self._data)
+                return self._stream.read(*args)
 
             def geturl(self):
                 return self._url
@@ -3819,7 +3912,7 @@ steps:
             def __exit__(self, *a):
                 return False
 
-        def fake_open_url(url, timeout=None, extra_headers=None):
+        def fake_open_url(url, timeout=None, extra_headers=None, **kwargs):
             captured_urls.append((url, extra_headers))
             if "releases/tags/" in url:
                 return FakeResponse(json.dumps({
