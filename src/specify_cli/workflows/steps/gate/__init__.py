@@ -40,7 +40,22 @@ class GateStep(StepBase):
         if isinstance(message, str) and "{{" in message:
             message = evaluate_expression(message, context)
 
-        options = config.get("options", ["approve", "reject"])
+        # Normalize ``options`` defensively: workflows that bypass
+        # validation may set it to a non-sequence (string, dict, scalar).
+        # Without this guard, ``options[0]`` in the dry-run branch
+        # would index into a string (returning a single character) or
+        # raise on a dict. Accept any ``Sequence`` (list, tuple, etc.)
+        # other than ``str`` (which is itself a Sequence of chars but
+        # never a meaningful list of gate options).
+        import collections.abc
+
+        raw_options = config.get("options", ["approve", "reject"])
+        if isinstance(raw_options, collections.abc.Sequence) and not isinstance(
+            raw_options, (str, bytes)
+        ):
+            options: list[str] = [str(o) for o in raw_options if o is not None]
+        else:
+            options = []
         on_reject = config.get("on_reject", "abort")
 
         show_file = config.get("show_file")
@@ -60,6 +75,39 @@ class GateStep(StepBase):
             "show_file": show_file,
             "choice": None,
         }
+
+        # Dry-run: skip interactive gates
+        if context.dry_run:
+            output["dry_run"] = True
+            # Pick a choice that won't unintentionally steer downstream
+            # branching. If the first option is a reject/abort sentinel
+            # (i.e. an option that would fail the gate when chosen for
+            # real), skip it; otherwise the first option is safe enough
+            # to preview. If no safe option exists, leave ``choice`` as
+            # ``None`` so downstream ``{{ steps.<id>.output.choice }}``
+            # expressions see a neutral value.
+            reject_sentinels = {"reject", "abort"}
+            safe_choice = next(
+                (opt for opt in options if opt.lower() not in reject_sentinels),
+                None,
+            )
+            output["choice"] = safe_choice
+            # Preserve the original ``message`` so downstream steps
+            # that reference ``{{ steps.<id>.output.message }}`` still
+            # see the prompt text.  The DRY RUN preview is published
+            # on a separate ``dry_run_message`` field that the CLI
+            # rendering loop reads (with a fallback to ``message``
+            # for custom step types that have not adopted the new
+            # convention).
+            output["dry_run_message"] = (
+                f"[DRY RUN] Gate: {message}\n"
+                f"         Options: {options}\n"
+                f"         (interactive prompt skipped — use without --dry-run to gate)"
+            )
+            return StepResult(
+                status=StepStatus.COMPLETED,
+                output=output,
+            )
 
         # Non-interactive: pause for later resume (the file is not read here)
         if not sys.stdin.isatty():

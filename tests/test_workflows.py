@@ -690,6 +690,35 @@ class TestCommandStep:
         assert result.output["dispatched"] is True
         assert result.output["exit_code"] == 1
 
+    def test_dry_run_returns_completed_without_dispatch(self, tmp_path):
+        """Dry-run mode: step returns COMPLETED and shows rendered prompt without invoking CLI."""
+        from specify_cli.workflows.steps.command import CommandStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = CommandStep()
+        ctx = StepContext(
+            inputs={"name": "login"},
+            default_integration="claude",
+            project_root=str(tmp_path),
+            dry_run=True,
+        )
+        config = {
+            "id": "test",
+            "command": "speckit.specify",
+            "input": {"args": "{{ inputs.name }}"},
+        }
+        result = step.execute(config, ctx)
+
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["dry_run"] is True
+        assert result.output["dispatched"] is False
+        assert result.output["executed"] is False
+        assert result.output["command"] == "speckit.specify"
+        assert result.output["input"]["args"] == "login"
+        # No AI call was made (shutil.which would fail anyway, but dry_run short-circuits before that)
+        assert "invoke_command" in result.output
+        assert "DRY RUN" in result.output["message"]
+
 
 class TestPromptStep:
     """Test the prompt step type."""
@@ -944,6 +973,52 @@ class TestGateStep:
         })
         assert any("on_reject" in e for e in errors)
 
+    def test_dry_run_skips_interactive_gate(self, tmp_path):
+        """Dry-run mode: gate step returns COMPLETED without pausing for user input."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        config = {
+            "id": "review",
+            "message": "Review the spec.",
+            "options": ["approve", "reject"],
+            "on_reject": "abort",
+        }
+        result = step.execute(config, ctx)
+        assert result.status == StepStatus.COMPLETED
+        # Dry-run output must be marked so the CLI prints it (mirrors
+        # CommandStep's output['dry_run'] = True contract).
+        assert result.output["dry_run"] is True
+        # The original ``message`` is preserved so downstream
+        # ``{{ steps.<id>.output.message }}`` references still resolve
+        # to the gate prompt; the DRY RUN preview is published on
+        # ``dry_run_message`` for the CLI rendering loop.
+        assert result.output["message"] == "Review the spec."
+        assert "DRY RUN" in result.output["dry_run_message"]
+        assert result.output["choice"] == "approve"
+
+    def test_dry_run_normalizes_non_list_options(self, tmp_path):
+        """A workflow that bypasses validation may set ``options`` to a
+        non-list (string, dict, scalar).  ``GateStep`` must coerce
+        gracefully instead of indexing into a string or raising."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        for bad_options in (None, "approve,reject", {"approve": True}, 42, ""):
+            config = {
+                "id": "review",
+                "message": "Review the spec.",
+                "options": bad_options,
+            }
+            result = step.execute(config, ctx)
+            assert result.status == StepStatus.COMPLETED
+            assert result.output["options"] == []
+            assert result.output["choice"] is None
+            
     def test_interactive_prompt_renders_show_file(self, tmp_path, monkeypatch, capsys):
         from specify_cli.workflows.steps.gate import GateStep
         from specify_cli.workflows.base import StepContext, StepStatus
@@ -1111,6 +1186,48 @@ class TestGateStep:
         result = step.execute(config, ctx)  # non-interactive -> PAUSED
         assert result.status == StepStatus.PAUSED
         assert result.output["show_file"] == "123"
+
+    def test_dry_run_accepts_tuple_options(self, tmp_path):
+        """``options`` may be a tuple (Sequence but not list).  GateStep
+        should accept any non-str Sequence, not just list."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        config = {
+            "id": "review",
+            "message": "Review the spec.",
+            "options": ("approve", "reject"),
+        }
+        result = step.execute(config, ctx)
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["options"] == ["approve", "reject"]
+        assert result.output["choice"] == "approve"
+
+    def test_dry_run_skips_reject_sentinels_for_choice(self, tmp_path):
+        """In dry-run, ``choice`` should not be a reject/abort sentinel
+        that would unintentionally steer downstream branching."""
+        from specify_cli.workflows.steps.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = GateStep()
+        ctx = StepContext(dry_run=True)
+        # First option is the reject sentinel — the dry-run must skip it
+        # and fall through to the first non-sentinel option.
+        config = {
+            "id": "review",
+            "message": "Review the spec.",
+            "options": ["reject", "approve", "skip"],
+        }
+        result = step.execute(config, ctx)
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["choice"] == "approve"
+
+        # All options are sentinels — leave choice as None (neutral).
+        config["options"] = ["reject", "abort"]
+        result = step.execute(config, ctx)
+        assert result.output["choice"] is None
 
 
 class TestIfThenStep:
@@ -1752,6 +1869,118 @@ steps:
         assert state.status == RunStatus.PAUSED
         assert "gate" in state.step_results
         assert state.step_results["gate"]["status"] == "paused"
+
+    def test_execute_dry_run(self, project_dir):
+        """Dry-run: engine returns COMPLETED without invoking the AI for command steps."""
+        from unittest.mock import patch
+        from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        yaml_str = """
+schema_version: "1.0"
+workflow:
+  id: "dryrun-test"
+  name: "Dry Run Test"
+  version: "1.0.0"
+inputs:
+  spec:
+    type: string
+    default: "test spec"
+steps:
+  - id: specify
+    command: speckit.specify
+    input:
+      args: "{{ inputs.spec }}"
+  - id: plan
+    command: speckit.plan
+    input:
+      args: "{{ inputs.spec }}"
+"""
+        definition = WorkflowDefinition.from_string(yaml_str)
+        engine = WorkflowEngine(project_dir)
+
+        # In dry-run mode, even if the CLI tool is installed, no AI calls are made
+        with patch("specify_cli.workflows.steps.command.shutil.which", return_value="/usr/local/bin/claude"), \
+             patch("subprocess.run") as mock_run:
+            state = engine.execute(definition, {"spec": "login feature"}, dry_run=True)
+
+        assert state.status == RunStatus.COMPLETED
+        assert "specify" in state.step_results
+        assert state.step_results["specify"]["output"]["dry_run"] is True
+        assert state.step_results["specify"]["output"]["dispatched"] is False
+        assert "plan" in state.step_results
+        assert state.step_results["plan"]["output"]["dry_run"] is True
+        # subprocess.run should NOT have been called in dry-run mode
+        assert mock_run.call_count == 0
+
+    def test_dry_run_persisted_in_run_state(self, project_dir):
+        """Dry-run flag must be saved into RunState so resume() can restore it."""
+        from specify_cli.workflows.engine import RunState, WorkflowEngine, WorkflowDefinition
+
+        yaml_str = """
+schema_version: "1.0"
+workflow:
+  id: "dryrun-persist"
+  name: "Dry Run Persist"
+  version: "1.0.0"
+steps:
+  - id: only
+    type: gate
+    message: "Continue?"
+    options: ["yes", "no"]
+"""
+        definition = WorkflowDefinition.from_string(yaml_str)
+        engine = WorkflowEngine(project_dir)
+        state = engine.execute(definition, dry_run=True, run_id="dr-persist")
+
+        assert state.dry_run is True
+
+        reloaded = RunState.load("dr-persist", project_dir)
+        assert reloaded.dry_run is True
+
+    def test_resume_restores_dry_run(self, project_dir, monkeypatch):
+        """resume() must restore the persisted dry_run so an interrupted dry-run
+        does not silently turn into a real run."""
+        from specify_cli.workflows.engine import RunState, WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        yaml_str = """
+schema_version: "1.0"
+workflow:
+  id: "dryrun-resume"
+  name: "Dry Run Resume"
+  version: "1.0.0"
+steps:
+  - id: only
+    type: gate
+    message: "Continue?"
+    options: ["yes", "no"]
+"""
+        definition = WorkflowDefinition.from_string(yaml_str)
+        engine = WorkflowEngine(project_dir)
+
+        # Persist a paused dry-run with a known run_id, including a copy of
+        # the workflow YAML so resume() can reload the definition.
+        run_id = "dr-resume"
+        state = RunState(run_id=run_id, workflow_id=definition.id, project_root=project_dir)
+        state.status = RunStatus.PAUSED
+        state.dry_run = True
+        state.save()
+        run_dir = project_dir / ".specify" / "workflows" / "runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "workflow.yml").write_text(yaml_str, encoding="utf-8")
+
+        captured: dict[str, bool] = {}
+
+        def spy_execute_steps(steps, context, state, registry, *, step_offset=0):
+            captured["dry_run"] = context.dry_run
+            # No-op so resume() returns without further work.
+            return None
+
+        monkeypatch.setattr(engine, "_execute_steps", spy_execute_steps)
+        engine.resume(run_id)
+
+        assert captured.get("dry_run") is True
 
     def test_execute_with_shell_step(self, project_dir):
         from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
